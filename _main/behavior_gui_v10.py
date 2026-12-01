@@ -1878,9 +1878,16 @@ class ScanMediaFoldersApp:
 
         from behavior_plots import plot_ir_occupancy_by_sound
 
+        occupancy = self.single_session_trial_ir_analysis
+        if occupancy is not None and "TriggerTime" in self.single_session_datadict["ResultsTable"]:
+            occupancy = analyze_ir_by_trial(
+                self.single_session_datadict,
+                self.single_session_ir_events,
+                align_to_trigger=True,
+            )
         fig = plot_ir_occupancy_by_sound(
             self.single_session_datadict,
-            self.single_session_trial_ir_analysis,
+            occupancy,
             plot_layout=self.preferences.get("plot_layout", {}),
             show=True,
             block=False,

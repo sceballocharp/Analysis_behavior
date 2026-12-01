@@ -226,6 +226,8 @@ class session_data_nwb():
             if "start_time" in trials_group and "stop_time" in trials_group:
                 data["StartTime"] = np.array(trials_group['start_time'][:])
                 data["StopTime"] = np.array(trials_group['stop_time'][:])
+            if "trigger_time_s" in trials_group:
+                data["TriggerTime"] = np.asarray(trials_group["trigger_time_s"])
             for source, target in [('sample_sound_ids', 'SampleSoundId'),
                                    ('test_sound_ids', 'TestSoundId')]:
                 if source in trials_group:

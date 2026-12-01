@@ -570,6 +570,7 @@ def analyze_ir_by_trial(
     timereward_ms=1000,
     pre_rw_entry_tolerance_ms=150,
     occupancy_mode="reward_window",
+    align_to_trigger=False,
 ):
     """
     Build a trial x time IR occupancy map.
@@ -577,6 +578,7 @@ def analyze_ir_by_trial(
     occupancy_mode="reward_window" keeps the historical 2-second window aligned
     to reward-window start. occupancy_mode="full_trial" uses each trial's full
     start/stop interval and pads shorter trials to the longest trial duration.
+    For the fixed-width plot, align_to_trigger uses saved trial triggers when available.
     """
     threshold_ms = _ir_stay_threshold_ms(data_session_dict, timereward_ms)
     threshold_metadata = {
@@ -685,7 +687,13 @@ def analyze_ir_by_trial(
     viz_visits = np.zeros((max(total_trials, 1), 2000), dtype=np.uint8)
 
     indxs_with_val99 = np.where(data_trial_id == 99)[0]
-    if len(indxs_with_val99) == 0 or total_trials <= 2:
+    trigger_starts = {}
+    results_table = data_session_dict.get("ResultsTable")
+    if align_to_trigger and results_table is not None and "TriggerTime" in results_table:
+        for row, seconds in enumerate(pd.to_numeric(results_table["TriggerTime"], errors="coerce")):
+            if np.isfinite(seconds) and 0 <= seconds < len(data_ir) / fe:
+                trigger_starts[row] = round(seconds * fe)
+    if not trigger_starts and (len(indxs_with_val99) == 0 or total_trials <= 2):
         return {
             "dict_data_IRxTrial": dict_data_ir_x_trial,
             "viz_visits": viz_visits,
@@ -705,10 +713,15 @@ def analyze_ir_by_trial(
 
     n_iter = min(total_trials, len(debut_rw))
 
-    for j in range(1, n_iter - 1):
+    rows = trigger_starts if trigger_starts else range(1, n_iter - 1)
+    for j in rows:
         early_enter = False
-        t_start_rw = int(debut_rw[j] * fe)
-        t_end_rw = int(fin_rw[j] * fe)
+        if trigger_starts:
+            t_start_rw = trigger_starts[j]
+            t_end_rw = t_start_rw + round(rw_fix * fe)
+        else:
+            t_start_rw = int(debut_rw[j] * fe)
+            t_end_rw = int(fin_rw[j] * fe)
         if t_start_rw >= len(data_ir):
             continue
         t_end_rw = min(t_end_rw, len(data_ir) - 1)
@@ -784,8 +797,14 @@ def analyze_ir_by_trial(
         "pct_above_threshold": pct_above_threshold,
         **threshold_metadata,
         "occupancy_mode": occupancy_mode,
-        "occupancy_x_label": "Time (samples; 1000 = RW start)",
-        "occupancy_title": "IR occupancy aligned to reward window",
+        "occupancy_x_label": (
+            "Time (samples; 1000 = trial trigger)" if trigger_starts
+            else "Time (samples; 1000 = RW start)"
+        ),
+        "occupancy_title": (
+            "IR occupancy aligned to trial trigger" if trigger_starts
+            else "IR occupancy aligned to reward window"
+        ),
     }
 
 

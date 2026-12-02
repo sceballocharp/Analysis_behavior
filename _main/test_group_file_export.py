@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import group_file_export as export
+from fork_batch_data import trial_fork_fields, saved_fork_summary, upgrade_batch_fork_data
 
 
 class GroupFileExportTests(unittest.TestCase):
@@ -42,6 +43,62 @@ class GroupFileExportTests(unittest.TestCase):
         self.assertEqual((result['hit_pct'],result['cr_pct'],result['performance_pct']),(50,50,50))
         self.assertNotIn('dataIR',result)
         self.assertNotIn('signals',result)
+
+    def test_saved_fields_alignment_and_group_generation_without_sources(self):
+        summary = self.summary()
+        fields = trial_fork_fields(summary, 5)
+        np.testing.assert_allclose(fields['fork_duration_ms'], [100, 0, 150, 10, np.nan], equal_nan=True)
+        data = dict(trial_type=[1, 1, 2, 2, 3], correct=[1, 0, 0, 1, np.nan], **fields)
+        restored = saved_fork_summary('missing.nwb', {}, data)
+        self.assertEqual(restored['trials'].fork_duration_ms.tolist(), [100, 0, 150, 10])
+        payload = dict(animal_name='M1', performance_by_file={'missing.nwb': {}},
+                       trial_performance_by_file={'missing.nwb': data})
+        def no_reader(path):
+            self.fail('Saved data must not reopen source sessions')
+        groups, _, warnings = export.build_group_files(
+            {'animal.pkl': payload}, {'animal.pkl': 'C'}, self.root / 'cached', reader=no_reader)
+        self.assertEqual(groups['C']['M1']['sessions'][0]['trials'].fork_duration_ms.tolist(), [100, 0, 150, 10])
+        self.assertFalse(warnings)
+
+    def test_upgrade_backup_idempotence_and_preserved_correctness(self):
+        path = self.root / 'animal.pkl'
+        payload = dict(schema_version=1, animal_name='M1', performance_by_file={'one.nwb': {}},
+                       trial_performance_by_file={'one.nwb': dict(trial_type=[1, 1, 2, 2, 3],
+                                                                  correct=[0, 0, 1, 1, np.nan])})
+        path.write_bytes(pickle.dumps(payload))
+        original = path.read_bytes()
+        updated, count, errors = upgrade_batch_fork_data(path, reader=lambda _: self.summary())
+        self.assertEqual((count, errors), (1, []))
+        self.assertEqual(path.with_suffix('.pkl.before_fork.bak').read_bytes(), original)
+        np.testing.assert_allclose(updated['trial_performance_by_file']['one.nwb']['correct'],
+                                   [0, 0, 1, 1, np.nan], equal_nan=True)
+        def no_reader(path):
+            self.fail('Already updated session must not be reread')
+        before = path.read_bytes()
+        _, count, errors = upgrade_batch_fork_data(path, reader=no_reader)
+        self.assertEqual((count, errors), (0, []))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_failed_upgrade_does_not_modify_file(self):
+        path = self.root / 'bad.pkl'
+        payload = dict(schema_version=1, performance_by_file={'one.nwb': {}},
+                       trial_performance_by_file={'one.nwb': dict(trial_type=[1], correct=[1])})
+        path.write_bytes(pickle.dumps(payload))
+        original = path.read_bytes()
+        _, count, errors = upgrade_batch_fork_data(path, reader=lambda _: self.summary())
+        self.assertEqual(count, 0)
+        self.assertIn('trial count differs', errors[0])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_loaded_session_and_ir_analysis_are_reused(self):
+        with patch.object(export, 'load_session_data_fromFile') as load, \
+             patch.object(export, 'detect_ir_events') as detect, \
+             patch.object(export, 'analyze_ir_by_trial') as analyze:
+            result = export.extract_fork_summary('one.nwb', session=self.session, analysis=self.analysis)
+        load.assert_not_called()
+        detect.assert_not_called()
+        analyze.assert_not_called()
+        self.assertEqual(result['trials'].fork_duration_ms.tolist(), [100, 0, 150, 10])
 
     def test_real_ir_detection_and_analysis(self):
         signal = np.zeros(8500)

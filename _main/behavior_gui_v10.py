@@ -93,11 +93,13 @@ class ScanMediaFoldersApp:
         self.group_assignments = {}
         self.group_name_var = tk.StringVar(value="")
         self.group_exports = {}
+        self.individual_learning_results = {}
+        self.trials_to_criterion_data = {}
+        self.training_fork_results = {}
+        self.learning_criterion_method = "overall"
+        self.learning_criterion_threshold = 75
         self.group_folder = None
         self.group_folders = []
-        self._group_file_export_busy = False
-        self.group_trial_data = {}
-        self._group_trial_data_loading = False
         self.groups_loading = False
         self.group_folder_var = tk.StringVar(value="No folder selected")
         self.nwb_search_root = None
@@ -243,7 +245,6 @@ class ScanMediaFoldersApp:
 
         self._configure_layout_reporting(controls_frame, right_frame)
 
-
     def _build_menu(self) -> None:
         """Add the application help menu."""
         menu_bar = tk.Menu(self.root)
@@ -251,7 +252,6 @@ class ScanMediaFoldersApp:
         help_menu.add_command(label="Getting started", command=self._show_getting_started)
         menu_bar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menu_bar)
-
 
     def _build_main_tabs(self) -> None:
         """Create the header and top-level task tabs."""
@@ -277,7 +277,6 @@ class ScanMediaFoldersApp:
         self.main_notebook.pack(fill="both", expand=True, pady=(0, 8))
         self.main_tab = ttk.Frame(self.main_notebook)
         self.main_notebook.add(self.main_tab, text="Go/noGo")
-
 
     def _build_gonogo_layout(self):
         """Create the Go/noGo tab strip, split panes, and control hosts."""
@@ -317,13 +316,13 @@ class ScanMediaFoldersApp:
         input_tab.pack(fill="x")
         return controls_frame, right_frame, input_tab, meta_tab, groups_controls
 
-
     def _build_gonogo_groups_controls(self, groups_controls) -> None:
         """Build the group file table and assignment controls."""
         folder_buttons = ttk.Frame(self.groups_table_panel)
         folder_buttons.pack(anchor="w")
         ttk.Button(folder_buttons, text="Select PKL folder", command=self._load_group_folder).pack(side="left")
         ttk.Button(folder_buttons, text="Add PKL folder", command=lambda: self._load_group_folder(append=True)).pack(side="left", padx=(6, 0))
+        ttk.Button(folder_buttons, text="Update selected PKLs: fork data", command=self._upgrade_selected_fork_data).pack(side="left", padx=(6, 0))
         ttk.Label(self.groups_table_panel, textvariable=self.group_folder_var, wraplength=1300).pack(anchor="w", pady=(6, 8))
         group_list_frame = ttk.Frame(self.groups_table_panel)
         group_list_frame.pack(fill="both", expand=True)
@@ -363,7 +362,6 @@ class ScanMediaFoldersApp:
             )
         ttk.Label(groups_controls, text="Select multiple files with Ctrl or Shift. Assignments are saved separately from PKL data.", wraplength=300).pack(anchor="w", pady=(5, 0))
         self.notebook.bind("<<NotebookTabChanged>>", self._select_gonogo_layout)
-
 
     def _build_gonogo_input_controls(self, input_tab) -> None:
         """Build session browsing, trial viewing, and hit-source controls."""
@@ -413,7 +411,6 @@ class ScanMediaFoldersApp:
         ttk.Label(input_tab, textvariable=self.hit_source_status_var, wraplength=300).grid(
             row=7, column=0, sticky="w", pady=(6, 0))
 
-
     def _build_gonogo_animal_controls(self, meta_tab) -> None:
         """Build animal search and detected-animal selection controls."""
         ttk.Label(meta_tab, text="Animal name (override):").grid(
@@ -443,7 +440,6 @@ class ScanMediaFoldersApp:
         self.nwb_group_selector.bind("<<ComboboxSelected>>", self._select_nwb_group)
         meta_tab.columnconfigure(0, weight=1)
 
-
     def _build_gonogo_output(self, controls_frame) -> None:
         """Show the current session, status, and output console."""
         ttk.Label(controls_frame, text="Current session folder:").pack(anchor="w", pady=(8, 0))
@@ -467,7 +463,6 @@ class ScanMediaFoldersApp:
         self.output_text.pack(fill="both", expand=True, pady=(4, 0))
         self.output_text.configure(state="disabled")
 
-
     def _build_gonogo_canvas(self, right_frame) -> None:
         """Create the Go/noGo plot canvas and connect its pick handler."""
         ttk.Label(right_frame, text="Plot").pack(anchor="w")
@@ -488,7 +483,6 @@ class ScanMediaFoldersApp:
         self._draw_canvas_connections()
         self.main_canvas.draw()
         self.main_canvas.get_tk_widget().pack(fill="both", expand=True)
-
 
     def _build_lever_panel(self) -> None:
         """Build the Lever tab using its dedicated panel class."""
@@ -532,7 +526,6 @@ class ScanMediaFoldersApp:
         if str(self.groups_table_panel) in self.gonogo_vertical_split.panes():
             height = self.gonogo_vertical_split.winfo_height()
             self.gonogo_vertical_split.sashpos(0, min(self._groups_table_height, max(100, height - 300)))
-
 
     def _queue_layout_size_report(self, _event=None) -> None:
         if self._layout_report_job is not None:
@@ -947,6 +940,15 @@ class ScanMediaFoldersApp:
                         "trial_type": trial_type,
                         "correct": correct,
                     }
+                    try:
+                        from group_file_export import extract_fork_summary
+                        from fork_batch_data import trial_fork_fields
+                        fork_summary = extract_fork_summary(
+                            nwb_path, session=data_session_dict, analysis=trial_ir_analysis)
+                        batch_trial_performance_by_file[session_key].update(
+                            trial_fork_fields(fork_summary, len(results_table)))
+                    except Exception as exc:
+                        report(f"Fork data unavailable: {nwb_path.name}: {exc}; performance retained.\n")
                     _append_trials_by_sound_id(
                         batch_trials_by_sound_id,
                         data_session_dict,
@@ -1245,9 +1247,67 @@ class ScanMediaFoldersApp:
             return
         selected = filedialog.askdirectory(
             title="Select a folder containing batch PKL exports",
-            initialdir=str(self.group_folder) if self.group_folder else ".")
+            initialdir=str(self.group_folder) if self.group_folder else self.preferences.get("default_pkl_folder", "."))
         if selected:
             self._start_group_load(folder=Path(selected), append=append)
+
+    def _upgrade_selected_fork_data(self):
+        """Enrich selected legacy batch exports on a worker; preserve originals."""
+        if self.groups_loading:
+            return
+        selected = tuple(self.group_file_list.selection())
+        if not selected:
+            messagebox.showinfo("Update fork data", "Select animal PKL rows to update first.", parent=self.root)
+            return
+        self.groups_loading = True
+        self.individual_learning_results = {}
+        self.status_var.set("Updating fork data in selected PKLs...")
+        self.training_fork_results = {}
+        self._draw_selected_input_box()
+        messages = queue.Queue()
+
+        def worker():
+            for filename in selected:
+                try:
+                    from fork_batch_data import upgrade_batch_fork_data
+                    payload, count, errors = upgrade_batch_fork_data(filename)
+                    messages.put(("updated", filename, (payload, count, errors)))
+                except Exception as exc:
+                    messages.put(("error", filename, str(exc)))
+            messages.put(("done", None, None))
+
+        failures = []
+        totals = {"sessions": 0}
+        def poll():
+            for _ in range(20):
+                try:
+                    kind, filename, value = messages.get_nowait()
+                except queue.Empty:
+                    self.root.after(50, poll)
+                    return
+                if kind == "done":
+                    self.groups_loading = False
+                    self._refresh_group_assignments()
+                    self.status_var.set(f"Fork update: {totals['sessions']} sessions added; {len(failures)} errors")
+                    if failures:
+                        messagebox.showwarning("Fork update incomplete", "\n".join(failures[:15]), parent=self.root)
+                    return
+                if kind == "error":
+                    failures.append(f"{filename}: {value}")
+                    self._write_output(f"Fork update failed: {filename}: {value}\n")
+                else:
+                    payload, count, errors = value
+                    self.group_exports[filename] = payload
+                    totals["sessions"] += count
+                    failures.extend(errors)
+                    self._write_output(f"{Path(filename).name}: {count} sessions updated; {len(errors)} errors. "
+                                       "Original backup: .pkl.before_fork.bak (created on first update).\n")
+                    for error in errors:
+                        self._write_output(error + "\n")
+            self.root.after(50, poll)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(50, poll)
 
     def _start_group_load(self, *, folder=None, append=True, manifest=None):
         """Read files on a worker; only the Tk poller updates widgets/state."""
@@ -1373,6 +1433,9 @@ class ScanMediaFoldersApp:
         self.root.after(50, poll)
 
     def _refresh_group_assignments(self):
+        self.individual_learning_results = {}
+        self.trials_to_criterion_data = {}
+        self.training_fork_results = {}
         for key in self.group_exports:
             self.group_file_list.set(key, "group", self.group_assignments.get(key, "Unassigned"))
         self.group_name_selector.configure(values=sorted(set(self.group_assignments.values()), key=str.casefold))
@@ -1436,193 +1499,189 @@ class ScanMediaFoldersApp:
         if filename:
             self._start_group_load(manifest=Path(filename))
 
-    def _open_group_average_plot(self):
-        try:
-            from behavior_plots import plot_group_average_performance
-            figure = plot_group_average_performance(self.group_exports, self.group_assignments,
-                                                    plot_layout=self.preferences.get("plot_layout", {}))
-            if figure is None:
-                messagebox.showinfo("Group averages", "Assign files with trial data to a group first.", parent=self.root)
-                return
-            self._write_output("Opened group averages: grey individual animals, colored group means; aligned by cumulative trial index. Multiple exports per animal are averaged first.\n")
-        except (ValueError, KeyError, TypeError) as exc:
-            messagebox.showerror("Group plot unavailable", str(exc), parent=self.root)
-
     def _open_single_animal_curves(self):
         if self.groups_loading:
             return
         try:
-            from group_learning import plot_group_learning_thresholds
-            figures, results, stats = plot_group_learning_thresholds(
-                self.group_exports, self.group_assignments)
+            from individual_learning import plot_individual_learning
+            figures, results = plot_individual_learning(
+                self.group_exports, self.group_assignments,
+                trial_cuts=self.preferences.get("learning_trial_cuts", {}))
         except (ValueError, KeyError, TypeError, RuntimeError) as exc:
             messagebox.showerror("Single animal plot unavailable", str(exc), parent=self.root)
             return
         self.group_learning_figures = figures
-        self.diffgroups_batch_hit_by_sound = results
-        self.group_learning_stats = stats
-        for group, stat in stats.items():
-            self._write_output(f"{group}: n={stat['n']}, mean={stat['mean']:.1f}, SEM={stat['sem']:.1f}\n")
-        self._write_output("Sigmoid threshold: 80%; 25-trial bins; curves cropped at threshold. "
-                           "Only finite estimates enter the group mean and SEM.\n")
+        self.individual_learning_results = results
+        self.trials_to_criterion_data = {}
+        self._draw_selected_input_box()
+        for group, animals in results.items():
+            for animal, record in animals.items():
+                for method, fit in record["methods"].items():
+                    crossings = "; ".join(
+                        f"{threshold}%: " + (f"trial {value:.1f}" if value is not None else "no observed crossing")
+                        for threshold, value in fit["crossings"].items())
+                    self._write_output(f"{group} / {animal} / {method}: {fit['status']}; {crossings}\n")
+        self._write_output("Individual learning: Overall and Balanced; session-based 25-trial bins; "
+                           "sigmoid crossings at 70%, 75%, 80% within observed data only.\n")
         plt.show(block=False)
 
-    def _generate_group_files(self):
-        if self.groups_loading or self._group_file_export_busy or self._group_trial_data_loading:
-            return
-        if not self.group_assignments:
-            messagebox.showinfo("Generate group files", "Assign animals to groups first.", parent=self.root)
-            return
-        destination = filedialog.askdirectory(parent=self.root, title="Choose output folder for group files")
-        if not destination:
-            return
-        exports, assignments = dict(self.group_exports), dict(self.group_assignments)
-        self._group_file_export_busy = True
-        self.status_var.set("Generating group files...")
-        self._draw_selected_input_box()
-        messages = queue.Queue()
-
-        def worker():
-            try:
-                from group_file_export import build_group_files
-                from tempfile import mkdtemp
-                output = Path(mkdtemp(prefix="gonogo_group_files_", dir=destination))
-                result = build_group_files(exports, assignments, output,
-                                            progress=lambda text: messages.put(("progress", text)))
-                messages.put(("result", result))
-            except Exception as exc:
-                messages.put(("error", str(exc)))
-
-        def poll():
-            for _ in range(20):
-                try:
-                    kind, payload = messages.get_nowait()
-                except queue.Empty:
-                    self.root.after(50, poll)
-                    return
-                if kind == "progress":
-                    self._write_output(payload + "\n")
-                    self.status_var.set(payload)
-                elif kind == "error":
-                    self._group_file_export_busy = False
-                    self.status_var.set("Group file generation failed")
-                    self._write_output("Group file generation failed: " + payload + "\n")
-                    self._draw_selected_input_box()
-                    messagebox.showerror("Group file generation failed", payload, parent=self.root)
-                    return
-                elif kind == "result":
-                    groups, sources, warnings = payload
-                    self.group_trial_data = groups
-                    self.preferences["group_trial_data_sources"] = sources
-                    for warning in warnings:
-                        self._write_output("Group file warning: " + warning + "\n")
-                    try:
-                        self.guide_settings_path.write_text(json.dumps(self.preferences, indent=2), encoding="utf-8")
-                    except OSError as exc:
-                        warnings.append(f"Files saved, but source paths could not be saved to preferences: {exc}")
-                        self._write_output(warnings[-1] + "\n")
-                    self._group_file_export_busy = False
-                    session_count = sum(len(animal["sessions"]) for animals in groups.values() for animal in animals.values())
-                    summary = f"Generated {len(sources)} group files; {session_count} fork-analyzed sessions; {len(warnings)} warnings."
-                    self.status_var.set(summary)
-                    self._write_output(summary + "\n")
-                    self._draw_selected_input_box()
-                    if warnings:
-                        messagebox.showwarning("Group files generated with warnings", "\n".join(warnings[:15]), parent=self.root)
-                    return
-            self.root.after(50, poll)
-
-        threading.Thread(target=worker, daemon=True).start()
-        self.root.after(50, poll)
-
-    def _load_group_trial_data(self):
-        if self._group_trial_data_loading or self._group_file_export_busy:
-            return
-        sources = self.preferences.get("group_trial_data_sources", [])
-        if not isinstance(sources, list) or not sources:
-            filenames = filedialog.askopenfilenames(parent=self.root, title="Load group animal/session data",
-                                                     filetypes=[("All files", "*.*")])
-            if not filenames:
-                return
-            sources = [{"group": Path(name).stem, "path": name} for name in filenames]
-        sources = list(sources)
-        self._group_trial_data_loading = True
-        self._draw_selected_input_box()
-        messages = queue.Queue()
-
-        def worker():
-            for source in sources:
-                try:
-                    if not isinstance(source, dict) or not isinstance(source.get("group"), str) or not source["group"].strip():
-                        raise ValueError("Each source needs a group label and file path")
-                    group = source["group"].strip()
-                    path = Path(source["path"])
-                    with path.open("rb") as stream:
-                        payload = pickle.load(stream)
-                    if not isinstance(payload, dict) or not payload:
-                        raise ValueError("Expected a non-empty animal dictionary")
-                    if not all(isinstance(value, dict) and isinstance(value.get("sessions"), list) for value in payload.values()):
-                        raise ValueError("Expected animal dictionaries with a sessions list")
-                    messages.put(("loaded", group, payload))
-                except Exception as exc:
-                    messages.put(("error", str(source), str(exc)))
-            messages.put(("done", None, None))
-
-        loaded = {}
-        errors = []
-        def poll():
-            finished = False
-            for _ in range(20):
-                try:
-                    kind, group, payload = messages.get_nowait()
-                except queue.Empty:
-                    break
-                if kind == "loaded":
-                    if group in loaded:
-                        errors.append(f"Duplicate group label: {group}")
-                    else:
-                        loaded[group] = payload
-                        self._write_output(f"Loaded group trial data: {group} | {len(payload)} animals\n")
-                elif kind == "error":
-                    errors.append(f"{group}: {payload}")
-                else:
-                    finished = True
-                    break
-            if finished:
-                self._group_trial_data_loading = False
-                # A failed reload must not discard previously loaded data.
-                if loaded:
-                    self.group_trial_data = loaded
-                for error in errors:
-                    self._write_output(f"Group trial data skipped: {error}\n")
-                self.status_var.set(f"Group trial data: {len(loaded)} groups loaded; {len(errors)} skipped")
-                self._draw_selected_input_box()
-                if errors:
-                    messagebox.showwarning("Group trial data", "\n".join(errors), parent=self.root)
-            else:
-                self.root.after(50, poll)
-
-        threading.Thread(target=worker, daemon=True).start()
-        self.root.after(50, poll)
-
-    def _plot_first_session_fork_durations(self):
-        if self._group_trial_data_loading or not self.group_trial_data:
+    def _open_training_fork_distributions(self):
+        if self.groups_loading:
             return
         try:
-            from group_fork_duration import plot_first_session_fork_durations
-            figures, distributions, skipped = plot_first_session_fork_durations(self.group_trial_data)
-        except (ValueError, TypeError, KeyError) as exc:
-            messagebox.showerror("Fork duration plot unavailable", str(exc), parent=self.root)
+            from group_fork_training import plot_training_fork_distributions
+            figures, results, warnings = plot_training_fork_distributions(
+                self.group_exports, self.group_assignments, window_trials=150)
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            messagebox.showerror("Training fork durations unavailable", str(exc), parent=self.root)
             return
-        self.group_fork_duration_figures = figures
-        self.group_fork_duration_distributions = distributions
-        for (group, animal, session_label), record in distributions.items():
-            self._write_output(f"{session_label}: {group} / {animal}: {len(record['values'])} fork durations; {record['excluded']} invalid duration/unknown-type rows excluded.\n")
-            for kind, mean in record["means"].items():
-                self._write_output(f"  {kind}: mean={mean:.1f} ms; n={len(record['by_trial_type'][kind])}\n")
-        for warning in skipped:
-            self._write_output(f"Fork duration skipped: {warning}\n")
+        self.training_fork_figures = figures
+        self.training_fork_results = results
+        self.training_fork_warnings = warnings
+        self._draw_selected_input_box()
+        for group, animals in results.items():
+            for animal, conditions in animals.items():
+                for condition, record in conditions.items():
+                    counts = "; ".join(f"{label}: {len(window['values'])}/{window['n_selected']} valid"
+                                       for label, window in record["windows"].items())
+                    self._write_output(f"{group} / {animal} / {condition}: {counts}; "
+                                       f"{record['overlap_trials']} overlapping trials.\n")
+        for warning in warnings:
+            self._write_output(f"Fork distribution skipped: {warning}\n")
+        if warnings:
+            messagebox.showwarning("Some animals skipped", "\n".join(warnings[:15]), parent=self.root)
         plt.show(block=False)
+
+    def _open_group_fork_averages(self):
+        if self.groups_loading or not self.training_fork_results:
+            return
+        try:
+            from group_fork_training import plot_group_fork_averages
+            figure, summary = plot_group_fork_averages(self.training_fork_results)
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            messagebox.showerror("Group fork averages unavailable", str(exc), parent=self.root)
+            return
+        self.group_fork_average_figure = figure
+        self.group_fork_average_summary = summary
+        for group, conditions in summary.items():
+            for condition, periods in conditions.items():
+                for period, stat in periods.items():
+                    self._write_output(f"{group} / {condition} / {period}: n={stat['n']}, "
+                                       f"mean={stat['mean']:.1f} ms, SEM={stat['sem']:.1f} ms; "
+                                       f"no valid durations: {', '.join(stat['excluded']) or 'none'}.\n")
+        plt.show(block=False)
+
+    def _save_fork_data(self):
+        """Save selected windows and group statistics for source-free replotting."""
+        if self.groups_loading or not self.training_fork_results:
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Save fork-duration data",
+            initialdir=str(self.group_folder) if self.group_folder else ".",
+            initialfile="fork_duration_results.pkl", defaultextension=".pkl",
+            filetypes=[("Pickle files", "*.pkl")])
+        if not filename:
+            return
+        try:
+            import os
+            import tempfile
+            from datetime import datetime, timezone
+            from group_fork_training import summarize_group_fork_averages
+            payload = dict(
+                schema_version=1, data_type="gonogo_fork_durations",
+                saved_at_utc=datetime.now(timezone.utc).isoformat(),
+                settings=dict(window_trials=150, conditions=["Go", "NoGo"],
+                              periods=["Beginning", "End"], units="ms",
+                              session_order="stored_export_order", animal_weighting="equal",
+                              selection_policy="first_last_condition_trials_before_excluding_invalid_durations"),
+                source_exports=list(self.group_exports),
+                group_assignments=dict(self.group_assignments),
+                fork_results=self.training_fork_results,
+                group_averages=summarize_group_fork_averages(self.training_fork_results),
+                warnings=getattr(self, "training_fork_warnings", []))
+            path = Path(filename)
+            descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    pickle.dump(payload, stream, protocol=pickle.HIGHEST_PROTOCOL)
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        except (OSError, pickle.PickleError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("Fork data export failed", str(exc), parent=self.root)
+            return
+        self._write_output(f"Saved fork-duration windows and group averages to: {filename}\n")
+
+    def _open_trials_to_criterion(self):
+        if self.groups_loading or not self.individual_learning_results:
+            return
+        try:
+            from individual_learning import plot_trials_to_criterion
+            figure, summary = plot_trials_to_criterion(
+                self.individual_learning_results, self.learning_criterion_method,
+                self.learning_criterion_threshold)
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+            messagebox.showerror("Trials to criterion unavailable", str(exc), parent=self.root)
+            return
+        self.trials_to_criterion_figure = figure
+        self.trials_to_criterion_summary = summary
+        from copy import deepcopy
+        self.trials_to_criterion_data.setdefault(self.learning_criterion_method, {})[
+            self.learning_criterion_threshold] = dict(
+                schema_version=1, method=self.learning_criterion_method,
+                threshold_pct=self.learning_criterion_threshold, bin_size=25,
+                crossing_policy="within_observed_range", groups=deepcopy(summary))
+        self._write_output(
+            f"Saved criterion dictionary: trials_to_criterion_data['{self.learning_criterion_method}']"
+            f"[{self.learning_criterion_threshold}] (in memory).\n")
+        for group, stat in summary.items():
+            self._write_output(f"{group}: {self.learning_criterion_method}, {self.learning_criterion_threshold}%; "
+                               f"n={stat['n']}, mean={stat['mean']:.1f}, SEM={stat['sem']:.1f}\n")
+            for animal, reason in stat["excluded"].items():
+                self._write_output(f"  {animal}: {reason}; excluded from mean and SEM.\n")
+        plt.show(block=False)
+
+    def _save_learning_data(self):
+        """Export learning bins, excluded bins, fits, crossings and group summaries."""
+        if self.groups_loading or not self.individual_learning_results:
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Save all learning-curve data",
+            initialdir=str(self.group_folder) if self.group_folder else ".",
+            initialfile="learning_curves.pkl", defaultextension=".pkl",
+            filetypes=[("Pickle files", "*.pkl")])
+        if not filename:
+            return
+        try:
+            import os
+            import tempfile
+            from datetime import datetime, timezone
+            payload = dict(
+                schema_version=1, data_type="gonogo_learning_curves",
+                saved_at_utc=datetime.now(timezone.utc).isoformat(),
+                settings=dict(bin_size=25, thresholds_pct=[70, 75, 80],
+                              methods=["overall", "balanced"],
+                              crossing_policy="within_observed_range",
+                              selected_method=self.learning_criterion_method,
+                              selected_threshold_pct=self.learning_criterion_threshold),
+                source_exports=list(self.group_exports),
+                group_assignments=dict(self.group_assignments),
+                learning_results=self.individual_learning_results,
+                trials_to_criterion=self.trials_to_criterion_data)
+            path = Path(filename)
+            descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    pickle.dump(payload, stream, protocol=pickle.HIGHEST_PROTOCOL)
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        except (OSError, pickle.PickleError) as exc:
+            messagebox.showerror("Learning data export failed", str(exc), parent=self.root)
+            return
+        self._write_output(f"Saved all learning-curve data to: {filename}\n")
 
     def _draw_canvas_connections(self, ax=None):
         """Connect visible rectangles using the preference-defined action IDs."""
@@ -1631,8 +1690,25 @@ class ScanMediaFoldersApp:
         if ax is not None:
             draw_connections(ax, self.preferences)
 
-    def _canvas_button(self, x, y, label, action, facecolor, edgecolor, enabled=True, ax=None, grid=True):
-        """Draw a 150 x 50 pixel button with preference-defined margins and gaps.
+    def _canvas_rectangle_size(self, rectangle_type="ACTION"):
+        """Read named rectangle dimensions; old preferences retain defaults."""
+        defaults = {"ACTION": (150, 50), "SETTING": (75, 25)}
+        if rectangle_type not in defaults:
+            raise ValueError(f"Unknown canvas rectangle type: {rectangle_type}")
+        layout = self.preferences.get("canvas_layout", {})
+        rectangles = layout.get("rectangles", {}) if isinstance(layout, dict) else {}
+        configured = rectangles.get(rectangle_type, {}) if isinstance(rectangles, dict) else {}
+        if not isinstance(configured, dict):
+            configured = {}
+        dimensions = []
+        for key, default in zip(("width_px", "height_px"), defaults[rectangle_type]):
+            value = configured.get(key, default)
+            dimensions.append(value if isinstance(value, (int, float)) and not isinstance(value, bool)
+                              and math.isfinite(value) and value > 0 else default)
+        return tuple(dimensions)
+
+    def _canvas_button(self, x, y, label, action, facecolor, edgecolor, enabled=True, ax=None, grid=True, rectangle_type="ACTION"):
+        """Draw an ACTION or SETTING rectangle using preference dimensions.
 
         Existing callers use the original 16-margin, 166/66-pitch grid. Convert
         those logical positions here so every panel shares the same spacing.
@@ -1648,22 +1724,27 @@ class ScanMediaFoldersApp:
                 return value
             return default
 
+        width, height = self._canvas_rectangle_size(rectangle_type)
+        action_width, action_height = self._canvas_rectangle_size("ACTION")
         margin = spacing("starting_margin_px", 15)
         if grid:
-            x = margin + (x - 16) / 166 * (150 + spacing("horizontal_gap_px", 25))
-            y = margin + (y - 16) / 66 * (50 + spacing("vertical_gap_px", 25))
+            x = margin + (x - 16) / 166 * (action_width + spacing("horizontal_gap_px", 25))
+            y = margin + (y - 16) / 66 * (action_height + spacing("vertical_gap_px", 25))
         else:
             x = margin + x - 16
-            y = max(margin, min(y, ax.bbox.height - 50 - margin)) if ax is not None else max(margin, y)
+            y = max(margin, min(y, ax.bbox.height - height - margin)) if ax is not None else max(margin, y)
         ax = self.main_canvas_ax if ax is None else ax
         transform = Affine2D().scale(1, -1) + ScaledTranslation(0, 1, ax.transAxes)
-        button = Rectangle((x, y), 150, 50, transform=transform,
+        button = Rectangle((x, y), width, height, transform=transform,
                            facecolor=facecolor, edgecolor=edgecolor,
                            linewidth=1, picker=enabled)
         button.set_gid(action)
         ax.add_patch(button)
-        ax.text(x + 75, y + 25, label, transform=transform,
-                ha="center", va="center", **self.fonts.mpl("canvas_buttons"),
+        font = self.fonts.mpl("canvas_buttons")
+        if rectangle_type == "SETTING":
+            font["fontsize"] *= .8
+        ax.text(x + width / 2, y + height / 2, label, transform=transform,
+                ha="center", va="center", **font,
                 color="#222222")
         return button
 
@@ -1671,22 +1752,65 @@ class ScanMediaFoldersApp:
         ax = self.main_canvas_ax
         ax.clear()
         ax.axis("off")
-        if self.groups_loading or self._group_file_export_busy:
-            self._canvas_button(16, 16, "Generating..." if self._group_file_export_busy else "Loading...", "groups_loading",
+        if self.groups_loading:
+            self._canvas_button(16, 16, "Loading...", "groups_loading",
                                 "#EEEEEE", "#AAAAAA", enabled=False, ax=ax)
         elif self.group_exports and self.group_assignments:
-            self._canvas_button(16, 16, "Plot Curves\nSingle Animals", "plot_single_animal_curves",
+            layout = self.preferences.get("canvas_layout", {})
+            layout = layout if isinstance(layout, dict) else {}
+
+            def spacing(key, default):
+                value = layout.get(key, default)
+                return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0 else default
+
+            action_width, action_height = self._canvas_rectangle_size("ACTION")
+            setting_width, setting_height = self._canvas_rectangle_size("SETTING")
+            margin = spacing("starting_margin_px", 15)
+            gap_x, gap_y = spacing("horizontal_gap_px", 25), spacing("vertical_gap_px", 25)
+            x_step, y_step = setting_width + gap_x, setting_height + gap_y
+            content_width = max(action_width, 3 * setting_width + 2 * gap_x)
+            first_y = margin + action_height + gap_y
+            plot_y = first_y + 2 * y_step
+            save_y = plot_y + action_height + gap_y
+            transform = Affine2D().scale(1, -1) + ScaledTranslation(0, 1, ax.transAxes)
+            padding = min(8, margin)
+            if self.individual_learning_results:
+                region = Rectangle((margin - padding, margin - padding),
+                                   content_width + 2 * padding,
+                                   save_y + action_height - margin + 2 * padding,
+                                   transform=transform, facecolor="#EDF3FA", edgecolor="#B7C9DC",
+                                   linewidth=1, picker=False, zorder=-1)
+                ax.add_patch(region)
+            self._canvas_button(16, 16, "Individual\nlearning curves", "plot_single_animal_curves",
                                 "#F3FAF1", "#59A14F", ax=ax)
-            self._canvas_button(182, 16, "Plot Group\nAverages", "plot_group_averages",
-                                "#F3FAF1", "#59A14F", ax=ax)
-            self._canvas_button(348, 16, "Generate\ngroup files", "generate_group_files",
-                                "#F3FAF1", "#59A14F", ax=ax)
-        busy = self._group_trial_data_loading or self._group_file_export_busy
-        self._canvas_button(16, 82, "Loading..." if busy else "Load group\ntrial data", "load_group_trial_data",
-                            "#EEEEEE" if busy else "#F3FAF1", "#AAAAAA" if busy else "#59A14F", enabled=not busy, ax=ax)
-        if self.group_trial_data:
-            self._canvas_button(182, 82, "First / last session\nfork duration", "plot_first_session_fork_duration",
-                                "#EEEEEE" if busy else "#F3FAF1", "#AAAAAA" if busy else "#59A14F", enabled=not busy, ax=ax)
+            fork_x = 16 + content_width + padding + gap_x
+            self._canvas_button(fork_x, margin, "Fork durations\nBeginning / end", "plot_training_fork_distributions",
+                                "#F3FAF1", "#59A14F", ax=ax, grid=False)
+            if self.training_fork_results:
+                self._canvas_button(fork_x, first_y, "Group\naverages", "plot_group_fork_averages",
+                                    "#F3FAF1", "#59A14F", ax=ax, grid=False, rectangle_type="ACTION")
+                self._canvas_button(fork_x, first_y + action_height + gap_y,
+                                    "Save fork data\n(.pkl)", "save_fork_data",
+                                    "#F3FAF1", "#59A14F", ax=ax, grid=False, rectangle_type="ACTION")
+            if self.individual_learning_results:
+                for index, method in enumerate(("overall", "balanced")):
+                    selected = method == self.learning_criterion_method
+                    self._canvas_button(16 + index * x_step, first_y,
+                                        ("✓ " if selected else "") + method.capitalize(),
+                                        "criterion_method_" + method,
+                                        "#B8DDB0" if selected else "#EEEEEE", "#59A14F", ax=ax,
+                                        grid=False, rectangle_type="SETTING")
+                for index, threshold in enumerate((70, 75, 80)):
+                    selected = threshold == self.learning_criterion_threshold
+                    self._canvas_button(16 + index * x_step, first_y + y_step,
+                                        ("✓ " if selected else "") + f"{threshold}%",
+                                        f"criterion_threshold_{threshold}",
+                                        "#B8DDB0" if selected else "#EEEEEE", "#59A14F", ax=ax,
+                                        grid=False, rectangle_type="SETTING")
+                self._canvas_button(16, plot_y, "Plot trials\nto criterion", "plot_trials_to_criterion",
+                                    "#F3FAF1", "#59A14F", ax=ax, grid=False, rectangle_type="ACTION")
+                self._canvas_button(16, save_y, "Save learning data\n(.pkl)", "save_learning_data",
+                                    "#F3FAF1", "#59A14F", ax=ax, grid=False, rectangle_type="ACTION")
         self._draw_canvas_connections()
         self.main_canvas.draw_idle()
 
@@ -1765,28 +1889,42 @@ class ScanMediaFoldersApp:
                             enabled=not self.is_running)
         if hasattr(self, "single_session_datadict"):
             self._canvas_button(16, 82, "Session\nvariables", "session_console", "#F3FAF1", "#59A14F")
-            self._canvas_button(182, 16, "IR occupancy", "plot_ir_occupancy_by_sound", "#F3FAF1", "#59A14F")
-            self._canvas_button(182, 82, "Performance", "plot_performance", "#F3FAF1", "#59A14F")
-            self._canvas_button(182, 148, "Hit by sound", "plot_hit_by_sound", "#F3FAF1", "#59A14F")
+            self._canvas_button(182, 16, "Session overview", "plot_session_overview", "#F3FAF1", "#59A14F")
+            self._canvas_button(182, 82, "IR occupancy", "plot_ir_occupancy_by_sound", "#F3FAF1", "#59A14F")
+            self._canvas_button(182, 148, "Performance", "plot_performance", "#F3FAF1", "#59A14F")
+            self._canvas_button(182, 214, "Hit by sound", "plot_hit_by_sound", "#F3FAF1", "#59A14F")
         self._draw_canvas_connections()
         self.main_canvas.draw()
 
     def _handle_main_canvas_pick(self, event) -> None:
-        if event.artist.get_gid() == "generate_group_files":
-            self._generate_group_files()
+        action = event.artist.get_gid() or ""
+        if action == "save_fork_data":
+            self._save_fork_data()
             return
-        if event.artist.get_gid() == "load_group_trial_data":
-            self._load_group_trial_data()
+        if action == "save_learning_data":
+            self._save_learning_data()
             return
-        if event.artist.get_gid() == "plot_first_session_fork_duration":
-            self._plot_first_session_fork_durations()
+        if action == "plot_group_fork_averages":
+            self._open_group_fork_averages()
+            return
+        if action == "plot_training_fork_distributions":
+            self._open_training_fork_distributions()
+            return
+        if action.startswith("criterion_method_"):
+            self.learning_criterion_method = action.removeprefix("criterion_method_")
+            self._draw_selected_input_box()
+            return
+        if action.startswith("criterion_threshold_"):
+            self.learning_criterion_threshold = int(action.removeprefix("criterion_threshold_"))
+            self._draw_selected_input_box()
+            return
+        if action == "plot_trials_to_criterion":
+            self._open_trials_to_criterion()
             return
         if event.artist.get_gid() == "run_all_nwb":
             self._run_all_found_nwb_files()
         elif event.artist.get_gid() == "run_all_folders":
             self._run_all_found_session_folders()
-        elif event.artist.get_gid() == "plot_group_averages":
-            self._open_group_average_plot()
         elif event.artist.get_gid() == "plot_single_animal_curves":
             self._open_single_animal_curves()
         elif event.artist.get_gid() == "export_batch_data":
@@ -1798,6 +1936,8 @@ class ScanMediaFoldersApp:
             self._open_session_console()
         elif event.artist.get_gid() == "plot_ir_occupancy_by_sound":
             self._open_ir_occupancy_plot()
+        elif event.artist.get_gid() == "plot_session_overview":
+            self._open_session_overview_plot()
         elif event.artist.get_gid() == "plot_performance":
             self._open_performance_plot()
         elif event.artist.get_gid() == "plot_hit_by_sound":
@@ -1899,6 +2039,18 @@ class ScanMediaFoldersApp:
             )
             return
         self._write_output("Opened IR occupancy by sound plot.\n")
+
+    def _open_session_overview_plot(self) -> None:
+        if not hasattr(self, "single_session_datadict"):
+            messagebox.showinfo("No session loaded", "Run a session before opening the session overview.")
+            return
+        from session_overview import draw_session_overview
+        fig = plt.figure(figsize=(9, 7))
+        fig.canvas.manager.set_window_title("Session overview")
+        draw_session_overview(fig, self.single_session_datadict["ResultsTable"],
+                              bounds=(.10, .10, .86, .80))
+        plt.show(block=False)
+        self._write_output("Opened session overview plot.\n")
 
     def _open_performance_plot(self) -> None:
         if not hasattr(self, "single_session_datadict"):

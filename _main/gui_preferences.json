@@ -1,6 +1,19 @@
 {
   "show_guide_at_startup": false,
+  "learning_trial_cuts": {
+    "M5257": {
+      "start_trial": 1,
+      "end_trial": 2050,
+      "reason": "low end"
+    },
+     "M6054": {
+      "start_trial": 1,
+      "end_trial": 1380,
+      "reason": "low end"
+    }
+  },
   "default_nwb_folder": "Y:\\Data\\Behavior\\BASIL_NWB\\",
+  "default_pkl_folder": "Y:\\Data\\Behavior\\Sebastian",
   "plot_layout": {
     "subplot_width_px": 500,
     "subplot_height_px": 400,
@@ -107,19 +120,31 @@
         "Folder or File": [
           {
             "from": "run_session",
+            "to": "plot_session_overview",
+            "from_port": "right",
+            "to_port": "left"
+          },
+          {
+            "from": "run_session",
             "to": "session_console"
           },
           {
             "from": "run_session",
-            "to": "plot_ir_occupancy_by_sound"
+            "to": "plot_ir_occupancy_by_sound",
+            "from_port": "right",
+            "to_port": "left"
           },
           {
             "from": "run_session",
-            "to": "plot_performance"
+            "to": "plot_performance",
+            "from_port": "right",
+            "to_port": "left"
           },
           {
             "from": "run_session",
-            "to": "plot_hit_by_sound"
+            "to": "plot_hit_by_sound",
+            "from_port": "right",
+            "to_port": "left"
           }
         ],
         "Animal": [
@@ -140,12 +165,7 @@
             "to": "export_batch_data"
           }
         ],
-        "Groups": [
-          {
-            "from": "load_group_trial_data",
-            "to": "plot_first_session_fork_duration"
-          }
-        ]
+        "Groups": []
       },
       "DMTS": {
         "File": [
@@ -203,6 +223,10 @@
     }
   },
   "canvas_layout": {
+    "rectangles": {
+      "ACTION": { "width_px": 150, "height_px": 50 },
+      "SETTING": { "width_px": 75, "height_px": 25 }
+    },
     "starting_margin_px": 15,
     "horizontal_gap_px": 25,
     "vertical_gap_px": 25

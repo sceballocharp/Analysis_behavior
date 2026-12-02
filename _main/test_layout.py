@@ -420,7 +420,7 @@ class WorkflowApp(ScanMediaFoldersApp):
             nodes=[
                 Node('wf_go_groups','Load PKL folder',0,0,self._load_group_folder,done=loaded,busy=lambda:self.groups_loading),
                 Node('wf_go_assign','Assign selected files',1,1,self._assign_selected_group,lambda:loaded() and bool(self.group_file_list.selection()),after=('wf_go_groups',)),
-                Node('wf_go_groups_plot','Plot group averages',2,0,self._open_group_average_plot,lambda:loaded() and bool(self.group_assignments),settings=lambda:tuple(sorted(self.group_assignments.items())),after=('wf_go_groups',),optional=('wf_go_assign',)),
+                Node('wf_go_groups_plot','Individual learning curves',2,0,self._open_single_animal_curves,lambda:loaded() and bool(self.group_assignments),settings=lambda:tuple(sorted(self.group_assignments.items())),after=('wf_go_groups',),optional=('wf_go_assign',)),
             ]
         flow.configure(nodes)
 

@@ -30,12 +30,13 @@ def _recover_moved_nwb(path):
     raise FileNotFoundError(f"NWB file not found: {path}. Check the saved session path or its animal subfolder.")
 
 
-def extract_fork_summary(path):
+def extract_fork_summary(path, *, session=None, analysis=None):
     """Use the same IR occupancy duration criterion as extract_hit_by_sound_IR."""
     path = Path(path)
     original_path = path
-    session = (load_session_data_fromFile(path) if path.suffix.lower() == ".nwb"
-               else load_session_data_fromFolder(path))
+    if session is None:
+        session = (load_session_data_fromFile(path) if path.suffix.lower() == ".nwb"
+                   else load_session_data_fromFolder(path))
     if session is None and path.suffix.lower() == ".nwb":
         path = _recover_moved_nwb(path)
         session = load_session_data_fromFile(path)
@@ -49,8 +50,9 @@ def extract_fork_summary(path):
     if "TrialType" not in table:
         raise ValueError("ResultsTable has no TrialType column.")
     trial_types = pd.to_numeric(table["TrialType"], errors="raise")
-    events = detect_ir_events(session["dataIR"]["full"])
-    analysis = analyze_ir_by_trial(session, events)
+    if analysis is None:
+        events = detect_ir_events(session["dataIR"]["full"])
+        analysis = analyze_ir_by_trial(session, events)
     threshold_ms = float(analysis["stay_threshold_ms"])
     sample_rate = float(analysis["sample_rate_hz"])
     if not np.isfinite(sample_rate) or sample_rate <= 0:
@@ -115,7 +117,8 @@ def build_group_files(exports, assignments, destination, progress=lambda text: N
             if not path.is_absolute():
                 path = Path(export_path).resolve().parent / path
             path = path.resolve()
-            files.setdefault(os.path.normcase(str(path)), (path, performance))
+            data = payload.get("trial_performance_by_file", {}).get(source, {})
+            files.setdefault(os.path.normcase(str(path)), (path, performance, data))
     if not collected:
         raise ValueError("Assign PKL files to groups before generating group files")
     groups, warnings = {}, []
@@ -123,10 +126,14 @@ def build_group_files(exports, assignments, destination, progress=lambda text: N
         result = {}
         for animal, files in animals.items():
             sessions, errors, skipped_sessions = [], [], []
-            for path, performance in files.values():
+            for path, performance, data in files.values():
                 progress(f"Analyzing {group} / {animal}: {path}")
                 try:
-                    item = reader(path)
+                    if "fork_duration_ms" in data:
+                        from fork_batch_data import saved_fork_summary
+                        item = saved_fork_summary(path, performance, data)
+                    else:
+                        item = reader(path)
                     if item is None:
                         skipped_sessions.append(dict(file=str(path), reason="DMTS session"))
                         progress(f"Skipped DMTS session: {path}")
@@ -145,7 +152,7 @@ def build_group_files(exports, assignments, destination, progress=lambda text: N
                     errors.append(dict(file=str(path), error=str(exc)))
                     warnings.append(f"Skipped {animal} / {path}: {exc}")
             sessions.sort(key=lambda item: session_sort_key((item["source_path"], item)))
-            parent_folders = [str(path.parent if path.suffix.lower() == ".nwb" else path) for path, _ in files.values()]
+            parent_folders = [str(path.parent if path.suffix.lower() == ".nwb" else path) for path, _, _ in files.values()]
             try:
                 folder = os.path.commonpath(parent_folders) if parent_folders else ""
             except ValueError:

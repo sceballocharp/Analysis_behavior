@@ -1,0 +1,630 @@
+pyBEHAVIOR NWB compatibility: diagnosis, legacy recovery, and exporter contract
+Prepared 3 December 2026; updated 4 December 2026 after a second-file investigation
+
+1. Executive conclusion
+
+Two files now demonstrate different failure classes. The original DMTS file has
+a malformed/incompletely typed trials table and an invisible Parameters group.
+The second, 1260_2026-12-03_Ascending70dBFinal2.nwb, has correctly typed trials and
+Parameters, but an older ndx-sound cached-schema compatibility problem with the
+tested modern stack. Do not apply the first file's reconstruction to the second.
+Sections 12-15 document the second file, the tested extension-loading fix, and
+the revised implementation requirements.
+
+For the original DMTS file, the observed failure is a malformed trials table, rather
+than evidence of a broken PyNWB installation or an unsupported NWB version.
+The file is readable as HDF5, but that alone does not make every object a valid,
+recoverable NWB object. The continuous signals are already typed TimeSeries.
+The trials table and Parameters group are plain HDF5 groups.
+
+There are two distinct compatibility defects in the original DMTS file:
+
+* /intervals/trials makes NWBHDF5IO.read() fail because its NWB data type is absent.
+  Its columns also lack NWB metadata, and standard start_time/stop_time are absent.
+* /acquisition/Parameters has no NWB type metadata. When the trials blocker is
+  removed, PyNWB opens the file but silently omits Parameters from nwb.acquisition.
+  A successful read therefore does not guarantee that all legacy data survived.
+
+Recommended fix: patch the producer to build trials and parameters with PyNWB
+objects, and provide an explicit, loss-audited migration for legacy files. Do not
+patch the PyNWB library, downgrade the NWB version attribute, or disable exceptions.
+
+A temporary reconstruction of this particular file succeeded, preserving all
+original trial columns, parameter strings, and all nine TimeSeries data arrays.
+The original NWB was not edited. No repaired NWB is delivered as an authoritative
+scientific conversion: the trial-boundary interpretation still needs confirmation.
+
+2. Scope and reproducibility
+
+Input:
+  _main/_data/Sebastian_M1241_100116_DMTS_full_notRandom_Data.nwb
+  Size: 44,605,952 bytes
+  Declared NWB version: 2.11.0
+  Identifier: Sebastian_M1241_100116_DMTS_full_notRandom_Data
+  Session description: BASIL acquisition for DMTS_full_notRandom
+  session_start_time: 2026-12-02T10:12:53.215981+01:00
+  timestamps_reference_time: same as session_start_time
+
+Test environment:
+  Windows; Python 3.14.4; PyNWB 4.2.0; HDMF 6.2.0; h5py 3.16.0
+  NumPy 2.5.5; pandas 3.1.2
+  Dependencies isolated in .pynwb_check_deps in this analysis workspace.
+
+Evidence files alongside this report:
+  nwb_compatibility_report.json       initial read traceback and validation
+  nwb_detailed_diagnostics.json       HDF5 inventory, previews, isolation tests
+  nwb_reconstruction_experiment.py    repeatable temporary-copy reconstruction
+  nwb_reconstruction_experiment.json  reconstruction and preservation results
+
+Reproduce the reconstruction using a Python environment containing pynwb,
+h5py, and numpy:
+  python nwb_reconstruction_experiment.py
+The script uses .pynwb_check_deps if present, writes the JSON results, and deletes
+its temporary NWB copies. It is an experiment for this exact input, not a general
+migration CLI. It deliberately uses provisional trial-boundary semantics.
+
+The local analysis-side readers were inspected, including _main/nwb_obj.py,
+_main/lever_gui.py, and _main/dmts_gui.py. The producing pyBEHAVIOR exporter
+source was not available in the inspected code. Statements about how it created
+these malformed groups are inferences from the file, not a source-level audit.
+Two NWB files were tested; the initial findings in sections 3-8 describe the
+Sebastian DMTS file. The second-file findings are in sections 12-15. Do not
+extrapolate either layout to all older files.
+
+3. Exact failure and why it happens
+
+Reproduction:
+
+  from pynwb import NWBHDF5IO
+  with NWBHDF5IO(path, "r", load_namespaces=True) as io:
+      nwb = io.read()
+
+Observed exception:
+  ValueError: No data_type found for builder root/intervals/trials
+
+The root is typed NWBFile in namespace core. Existing signal groups are typed
+TimeSeries in namespace core, with object_id, description, data units and timing.
+By contrast, /intervals/trials has no attributes at all. All its 26 datasets,
+including id, also have no attributes. Each is a one-dimensional array of 46 rows.
+
+An NWB trials table is a TimeIntervals object extending DynamicTable. PyNWB needs
+the object type to construct that Python object, and the table/column metadata to
+interpret its contents. A directory named trials with some arrays is insufficient.
+The standard interval boundaries are start_time and stop_time, expressed in
+seconds relative to timestamps_reference_time. See sources [1], [2].
+
+Conceptually, a valid table carries TimeIntervals/core type information, a table
+description, column ordering, an ElementIdentifiers id column, typed VectorData
+columns, and unique object identifiers for the relevant containers. Let PyNWB
+write these details. Merely adding neurodata_type="TimeIntervals" is not a full
+repair: it leaves missing timing and column metadata unresolved.
+
+Normal organizational groups such as /acquisition, /general and /intervals do not
+each need a neurodata_type. The diagnostic list of untyped groups is an inventory,
+not a claim that every listed group is invalid.
+
+4. Observed data and additional compatibility hazards
+
+Trials, all 46 rows per column:
+  Identity/outcome: id, trial_type, HMCF, sound_ids
+  Stimulus identity: sample_sound_ids, test_sound_ids, sample_light_id, test_light_id
+  Timing: trigger_time_s, trial_end_s, crossing_duration_s
+  LED telemetry: dmts_light_confirmed, dmts_light_error, dmts_light_fingerprint,
+    dmts_light_timing_extension_s, dmts_light_trial_id
+  Punishment telemetry: punishment_sound_duration_s, punishment_sound_end_s,
+    punishment_sound_error, punishment_sound_file, punishment_sound_gain,
+    punishment_sound_id, punishment_sound_repeats, punishment_sound_request,
+    punishment_sound_start_s, punishment_sound_status
+
+start_time and stop_time do not exist. IDs are unique and start at 1; preserving
+these IDs is valid and preferable to silently renumbering historical trials.
+
+Parameters:
+  /acquisition/Parameters/key and value: 129 unique key/value string rows.
+  No id column, no group attributes, and no NWB table metadata.
+  The root /general group is empty, with no Subject object.
+  Subject/user/task details partly survive as parameter strings.
+
+Signals:
+  Acquisition: BehaviorSignal, IRFork, LeftLick, Reward, RightLick, StimTrigger,
+    TrialType
+  Stimulus presentation: SoundCopy, WhichSound
+  Eight signals contain 692,200 samples at 1,000 Hz, starting at 0 seconds.
+  TrialType contains 6,923 samples at 10 Hz, starting at 0 seconds.
+  TrialType documents value 99 as a trial anchor at 100 ms bins.
+  Do not assume the same sampling rate or number of samples for all signals.
+
+The actual recorded SoundCopy versus a synthetic compatibility trace, commanded
+reward versus delivered reward, and loopback versus requested trigger must stay
+distinguishable. These are semantic questions, not schema-validation results.
+
+5. Isolation and reconstruction results
+
+All deletions below occurred only in disposable copies.
+
+Experiment A: remove /intervals/trials, keeping everything else.
+  PyNWB reads successfully, without warnings.
+  Seven acquisition TimeSeries and two stimulus TimeSeries are accessible.
+  Parameters does not appear in nwb.acquisition even though it remains in HDF5.
+
+Experiment B: additionally remove /acquisition/Parameters.
+  Read still succeeds, with the same nine TimeSeries.
+  Thus Parameters is a silent omission problem, not the observed read exception.
+
+Experiment C: rebuild both objects using PyNWB/HDMF public APIs.
+  On a scratch copy, remove the two malformed groups, read the remaining NWB,
+  recreate trials using add_trial_column/add_trial, recreate Parameters as a
+  DynamicTable, and export through NWBHDF5IO.export while the source IO is open.
+  For this structural experiment only:
+      start_time = trigger_time_s
+      stop_time = trial_end_s
+  Keep the original trigger_time_s and trial_end_s columns too.
+
+Results:
+  Reopen succeeds; trials.to_dataframe() succeeds (46 rows, 27 non-index columns).
+  Parameters is now visible through nwb.acquisition, with all 129 rows.
+  All 26 original trial datasets, including id, compare equal after reopening.
+  Both original parameter columns compare equal after reopening.
+  All nine complete signal data arrays compare equal, including NaNs where present.
+  All nine signals' starting_time values and timing attributes compare equal.
+  Cached-schema validation: no errors.
+  Installed-schema validation: no errors.
+  No captured warnings.
+
+These are content/timing comparisons, not byte-identical HDF5 file comparisons.
+The experiment is not an exhaustive audit of every original metadata attribute,
+HDF5 reference, compression option, or unknown future custom object.
+
+6. Why validation alone missed the original problem
+
+On the ORIGINAL file, both of these returned an empty error list:
+  pynwb.validate(path=path)
+  pynwb.validate(path=path, use_cached_namespaces=False)
+Yet NWBHDF5IO.read() failed as shown above.
+
+This is an observed validation coverage gap for this malformed file. The likely
+mechanism is that untyped objects do not receive the intended typed-object checks;
+do not treat that inference as a universally established validator defect.
+Changing from cached to installed schemas did not catch this case.
+
+Exporter acceptance must therefore require all of:
+  schema validation + successful reopen + expected object visibility + content and
+  timing checks. NWBInspector adds best-practice checks but does not replace these
+  producer-specific checks. PyNWB itself recommends Inspector for broader checks.
+  See sources [3], [4]. NWBInspector was not installed or run in this investigation.
+
+7. Legacy-file support: distinguish reading from migration
+
+A. Analysis compatibility layer
+
+Keep the original file read-only. Attempt the standard PyNWB path first. If it
+fails, or expected legacy objects are missing from the reconstructed object,
+inspect the HDF5 layout and select a recognized legacy adapter. The fallback
+should expose a neutral session structure with signals, trial columns, parameters,
+timing provenance, and explicit warnings. It must not pretend to be a fully valid
+NWBFile. Unknown layouts should produce an actionable diagnostic.
+
+Before selecting raw-HDF5 recovery, identify declared extensions and register
+their supported installed packages. A missing extension or legacy schema-loading
+failure can occur in an otherwise typed file. For the second file, importing
+ndx_sound 0.3.0 makes standard PyNWB reading succeed without reconstructing trials.
+See section 13 for the tested decision path and its limits.
+
+Existing analysis code uses h5py directly, which explains why it can access these
+plain groups. _main/nwb_obj.py reads /intervals/trials and Parameters by raw paths,
+and only adds StartTime/StopTime when both standard columns exist. Installing
+PyNWB does not automatically change this loader into a PyNWB loader.
+
+The existing lever reader can derive display windows from TrialType markers and
+the next anchor, explicitly including inter-trial time. That is a display fallback,
+not evidence of true trial termination. Do not turn those windows into authoritative
+NWB trial boundaries without recording the inference and uncertainty.
+
+B. Migration tool producing a new valid NWB
+
+1. Inventory source attributes, datasets, shapes, dtypes, references, units, timing,
+   IDs, all parameter rows and all custom groups. Record a source SHA-256 digest.
+2. Classify the legacy layout by structural features and producer metadata, not
+   filename or nwb_version alone. Retain the source unchanged.
+3. Decode HDF5 strings with h5py's string handling. Preserve literal parameter
+   values and row order; do not silently coerce numeric-looking text or collapse
+   duplicate keys into a dict. This file's keys are unique; others may not be.
+4. Validate column lengths and ID uniqueness. Preserve missing optional telemetry
+   as missing, rather than inventing outcomes, IDs, response times or durations.
+5. Resolve trial timing through an explicitly versioned, task-aware mapping.
+6. Reconstruct NWB objects using PyNWB. For this recognized layout, the temporary
+   strip/read/rebuild/export approach was tested successfully. A fresh NWBFile
+   built from the full raw inventory is an alternative for substantially different
+   layouts; it requires explicitly copying all metadata and valid objects.
+7. Preserve every original trial field and parameter string. Store migration
+   provenance in a typed table or another supported NWB container: source digest,
+   original identifier, producer/migrator versions, mapping policy, inferred fields,
+   warnings, and unmapped items. Generate a unique identifier for the derivative
+   and retain the original identifier in provenance. Do not copy stale object IDs
+   onto newly constructed objects.
+8. Write a separate temporary output, close, reopen and verify it, then promote
+   to a new destination such as *.repaired.nwb. Refuse to overwrite the input.
+9. Fail a lossless conversion if any source payload is unaccounted for. If approved
+   partial recovery is offered, label it partial and enumerate all omissions.
+
+Do not mutate only a few HDF5 attributes on historical files in place. Correct
+table serialization is more than adding a group label, and an in-place patch makes
+provenance and rollback harder. Do not rely on a bare PyNWB re-export to preserve
+unknown/untyped objects: this file's Parameters group demonstrates why.
+
+8. Trial-boundary decision required from the pyBEHAVIOR agent
+
+The sample's trigger_time_s values are finite and strictly increasing. trial_end_s
+values are finite and greater than their corresponding triggers. All 46 differences
+are approximately 3.025 seconds. The final stop candidate is 686.761 seconds,
+within the ~692.2-second high-rate recording.
+
+The parameter NWBTrialAnchor is "sound_epoch_start_or_trigger_time". This suggests
+more than one possible anchor policy. It does NOT prove that trigger_time_s is
+the state-machine trial entry, sample onset, response-window onset or true end.
+
+The first trial has trial_end_s=4.025 while punishment_sound_start_s is about
+4.2805 and punishment_sound_end_s about 5.7834. Thus the candidate trial interval
+excludes that punishment. Whether this is intended must be defined by the task.
+Do not silently expand stop_time to punishment end or to the next trial.
+
+Inspect the producer's state machine, CSV/log definitions, sample counters and
+clock synchronization. Decide whether trial end excludes punishment and ITI,
+then document that contract. Preserve distinct sample/test stimulus onsets,
+response-window bounds, outcome time, reward command and measured delivery times
+when available. Do not infer sample/test onset solely from configured durations
+if actual timestamps are available.
+
+For files with trustworthy existing start_time/stop_time, preserve them. For this
+layout, trigger/end is a plausible mapping demonstrated structurally, conditional
+on source confirmation. If only 100 ms marker anchors exist, label the resolution
+and any inferred stop policy. If trustworthy boundaries cannot be recovered, keep
+the original rows in a typed legacy DynamicTable rather than falsely asserting
+precise TimeIntervals; mark trials as unavailable/incomplete for timing analysis.
+
+There is a separate absolute-clock question: the saved parameter named timestamp
+is 2026-12-02T10:12:40.339, whereas the NWB session_start_time is 10:12:53.215981
+with +01:00 offset. Their meanings are not established here. The file_create_date
+is 10:12:54+01:00. Audit whether session_start_time represents acquisition start
+or export/conversion time. A valid ISO datetime can still have the wrong meaning.
+Do not repair it from the filename or this parameter without source evidence.
+
+9. Contract for future pyBEHAVIOR NWB exports
+
+Construct the complete NWB object graph with PyNWB before writing. Do not write a
+valid skeleton and then append untyped trials/parameter groups using h5py.
+Search the producer for h5py create_group/create_dataset calls touching trials,
+Parameters, or post-export edits; this is a source-search recommendation, not a
+confirmed description of the current implementation.
+
+Use the following APIs:
+  NWBFile: stable session identity, accurate timezone-aware session_start_time,
+    timestamps_reference_time tied to the actual experimental clock, session_id,
+    experimenter/lab/institution when known, and software/exporter provenance.
+  Subject: preserve subject_id (Mouse=1241 here), species, sex and age when known.
+    Do not fabricate unknown biological metadata.
+  TimeSeries: add_acquisition for recorded signals and add_stimulus for appropriate
+    stimulus representations. Preserve individual sample rates, starting times,
+    units, conversion, offset and descriptions. Use explicit timestamps where
+    sampling is irregular or gaps cannot be represented by a uniform time base.
+  add_trial_column: define every custom trial field with an accurate description.
+  add_trial: provide stable id, start_time, stop_time and custom values per row.
+  DynamicTable: store the Parameters key/value table as a real typed object.
+
+Minimal API outline (illustrative, assumes validated application data):
+
+  import numpy as np
+  from pynwb import NWBFile, NWBHDF5IO, TimeSeries
+  from pynwb.file import Subject
+  from hdmf.common import DynamicTable
+
+  nwb = NWBFile(session_description=description, identifier=unique_session_id,
+                session_start_time=acquisition_start,
+                timestamps_reference_time=recording_reference)
+  nwb.subject = Subject(subject_id=subject_id)
+  nwb.add_acquisition(TimeSeries(
+      name="LeftLick", data=left_lick, unit="volts",
+      starting_time=left_start_s, rate=float(left_rate_hz),
+      description="Recorded left lick voltage; identify input channel here."))
+  for name, description in trial_column_descriptions.items():
+      nwb.add_trial_column(name=name, description=description)
+  for row in validated_trials:
+      nwb.add_trial(**row)  # id, start_time, stop_time, declared custom columns
+  parameters = DynamicTable(name="Parameters",
+      description="Original session parameter values, stored as UTF-8 strings.",
+      id=np.arange(len(parameter_keys)))
+  parameters.add_column(name="key", description="Parameter name", data=parameter_keys)
+  parameters.add_column(name="value", description="Literal saved value", data=parameter_values)
+  nwb.add_acquisition(parameters)
+  with NWBHDF5IO(temporary_output, "w") as io:
+      io.write(nwb)
+
+Typed Parameters at /acquisition/Parameters was tested successfully with this
+PyNWB version, and keeps current h5py readers' key/value paths working. It is the
+lowest-friction compatibility option. For a cleaner long-term metadata model,
+consider a documented typed settings table in a processing module or an NDX when
+custom semantics warrant it. Moving paths requires reader updates and a versioned
+transition; do not move them silently in the initial compatibility fix.
+
+Define the semantics of each field, especially:
+  * numeric trial_type codes by task; HMCF vocabulary and reminder/blank trials;
+  * sound/light identity, including 0 meaning no stimulus versus unknown;
+  * requested versus confirmed light presentation and error/status information;
+  * all *_s fields: absolute offset versus duration and their reference clock;
+  * absent optional event: NaN/empty/status policy, never a fabricated time zero.
+Use NWB ragged columns when a row contains variable-length event lists. Do not
+infer list structure from a plural column name; this sample's sound-ID columns
+are scalar integer arrays. Preserve existing scalar columns for compatibility.
+
+Session configuration and per-trial configuration changes must be separate.
+This Parameters table mixes session settings with last-trial-looking fields such
+as trial=46, trigger_sample=683736 and Block=block6. The producer agent must check
+which are snapshots and which describe every trial. Save changing values per
+trial/event instead of letting the final snapshot imply a session-wide setting.
+
+Maintain a clock model: hardware/sample clock as authoritative where available,
+sample indices divided by the recorded rate, and explicit mapping for host/LED/
+audio clocks. Store synchronization evidence and distinguish commanded from
+measured events. Do not apply a generic host-wall-clock subtraction to every
+signal. The valid-looking metadata in this file does not establish synchronization.
+
+Let PyNWB choose/write its NWB schema version and cached specifications. Record
+the tested dependency versions in the environment lock/provenance; do not manually
+set nwb_version to mask malformed content. The analysis workspace requirements
+already include pynwb, but the separate pyBEHAVIOR repository needs its own
+dependency declaration and tested Python/version support policy.
+
+10. Save-time checks and implementation acceptance criteria
+
+Fast checks before export:
+  Consistent trial-column lengths; unique IDs; finite required boundaries;
+  stop >= start (or stricter positive-duration policy for this task); valid rates;
+  data/timestamp dimension agreement; ordered timestamps; units and clock mapping;
+  required task fields present; explicit treatment of unfinished/aborted trials.
+  Trial overlap is not globally illegal: enforce non-overlap only when the task
+  contract requires it. Permit missing optional events according to their schema.
+
+Checks after writing and closing the temporary file:
+  1. pynwb.validate(path=temporary_output) returns no errors.
+  2. NWBHDF5IO(..., "r").read() succeeds.
+  3. trials.to_dataframe() succeeds and has the expected IDs and row count.
+  4. Parameters is visible as a typed object with all expected original rows.
+  5. Every expected acquisition and stimulus signal is accessible; verify lengths,
+     clocks, units/conversions and representative values. Full preservation checks
+     belong in migration/regression tests, using chunked comparison for large data.
+  6. Check outcomes, sample/test pairing and modality against the authoritative
+     state-machine/log records, not only against the just-written NWB itself.
+  7. Only then mark export successful/promote temporary output. Retain diagnostic
+     output on failure and leave the raw acquisition data available for recovery.
+
+Run installed-schema validation as an additional CI compatibility check, with
+version-aware handling if future extensions/schemas differ. Run NWBInspector in
+CI/export QA and triage its findings; this investigation has not established that
+the reconstructed sample passes Inspector or a complete semantic audit.
+
+Required regression fixtures:
+  This malformed 46-trial DMTS layout, including silent Parameters omission.
+  The 212-trial Ascending70dB file: registered ndx-sound reading, failure without
+  extension registration, and cached-validation failure even after registration.
+  A genuinely typed older NWB that must read without conversion.
+  Each actually supported historical producer layout, sampled from real files.
+  Go/noGo, DMTS match/nonmatch, LED/mixed, blank/reminder, lever, aborted and zero
+  trial sessions; optional/missing telemetry; UTF-8 strings; duplicate parameter
+  keys if allowed; incorrect lengths; missing/invalid rates; missing boundaries;
+  irregular timing; different per-signal rates; multi-event/ragged fields.
+  Fresh export -> close -> reopen -> validate -> task/content equality tests.
+  Legacy migration -> verify source unchanged -> reopen -> content equality.
+
+Implementation priority:
+  P0: replace untyped trials export; add trustworthy standard boundaries.
+  P0: preserve Parameters as a typed table and assert visibility after reopening.
+  P0: add read-after-write and producer-content acceptance checks.
+  P0: register ndx-sound where required; separate schema-loading failures from
+      untyped-object defects; audit sound-template content (sections 12-15).
+  P1: implement recognized legacy adapters and separate audited migration command.
+  P1: confirm trial/clock semantics and audit session-start metadata.
+  P1: capture task/producer version, parameter scope and migration provenance.
+  P2: improve metadata model, inspect additional historical files, broaden CI.
+
+11. Sources (official documentation; consulted 3 December 2026)
+
+[1] PyNWB: Annotating Time Intervals
+https://pynwb.readthedocs.io/en/stable/tutorials/general/plot_timeintervals.html
+Supports TimeIntervals, the reference clock, and trial creation APIs.
+
+[2] NWB Format Specification: Format Overview
+https://nwb-schema.readthedocs.io/en/latest/format.html
+Supports typed TimeIntervals/DynamicTable structure and interval boundaries.
+
+[3] PyNWB: Validating NWB files
+https://pynwb.readthedocs.io/en/stable/validation.html
+Supports cached versus installed-schema validation and the Inspector recommendation.
+
+[4] PyNWB: validation module API
+https://pynwb.readthedocs.io/en/stable/pynwb.validation.html
+Supports validate(path=..., use_cached_namespaces=...) and schema-validation scope.
+
+[5] PyNWB: Reading and Exploring an NWB File
+https://pynwb.readthedocs.io/en/stable/tutorials/general/plot_read_basics.html
+Supports object-based reads and trial DataFrame access.
+
+The detailed file-specific findings and reconstruction results are local empirical
+evidence in the companion JSON files, rather than claims made by these web sources.
+
+12. Second file: observed structure and results (4 December 2026)
+
+File:
+  _main/_data/1260_2026-12-03_Ascending70dBFinal2.nwb
+  Size: 15,961,262 bytes; declared NWB version: 2.9.0
+  Identifier: 4649b4f2-aeaa-42ab-a677-ec758f950b5e
+  Subject ID: 1260
+  Session start: 2026-12-03 16:22:51+01:00
+  Evidence: 1260_2026-12-03_Ascending70dBFinal2_pynwb_report.json
+
+The Python/PyNWB/HDMF environment is as documented in section 2. ndx-sound 0.3.0
+was additionally installed into .pynwb_check_deps for the extension tests. Neither
+input NWB file was changed, and no migrated version of this second file was made.
+
+Cached namespaces include core 2.9.0, hdmf-common 1.8.0, hdmf-experimental,
+and ndx-sound 0.1.0. The installed extension tested here is newer (0.3.0).
+
+Unlike the first file:
+  /intervals/trials is explicitly TimeIntervals in namespace core, with colnames,
+  description and object_id. Its columns are start_time, stop_time, trial_type,
+  sound_ids, response_time, HMCF, plus the id dataset.
+  /acquisition/Parameters is explicitly DynamicTable in namespace hdmf-common,
+  with key/value columns, id, colnames, description and object_id.
+
+Test matrix:
+  No ndx_sound import, load_namespaces=True:
+    FAILS during cached-schema loading: ValueError: Cannot extend float64 to float.
+  No ndx_sound import, load_namespaces=False:
+    FAILS during object reconstruction: KeyError: 'ndx-sound' not a namespace.
+  import ndx_sound (0.3.0), load_namespaces=False:
+    SUCCEEDS. All trials, parameters and tested signals are readable.
+  import ndx_sound (0.3.0), load_namespaces=True:
+    ALSO SUCCEEDS in a separate follow-up Python process, without warnings.
+  pynwb.validate(path=...), cached schemas:
+    FAILS with Cannot extend float64 to float, both before and after registration.
+  pynwb.validate(path=..., use_cached_namespaces=False):
+    Returns no errors in the tested environment.
+
+Important correction to the first response about this file: load_namespaces=False
+was a successful workaround, but is not necessary for reading after explicitly
+importing ndx_sound 0.3.0 in this tested stack. Installing the distribution alone
+is insufficient if the reader does not import/register it. Reading and validation
+use different schema-loading paths here; successful reading does not fix the
+cached-schema validator exception.
+
+Read results after extension registration:
+  212 trials; DataFrame conversion succeeds; IDs are unique.
+  All start/stop boundaries finite; every stop > start; starts strictly increasing.
+  First trial starts at 0.0 seconds; final trial stops at 2119.9 seconds.
+  Parameters visible as DynamicTable, containing 63 key/value rows.
+  Eight acquisition TimeSeries and two presentation TimeSeries load completely:
+    Lick:                         2,120,000 samples at 1000 Hz
+    Reward:                          21,200 samples at   10 Hz
+    TTLstartcam1, TTLstartcam2:            0 samples at 1000 Hz each
+    TTLtrigcamera1, TTLtrigcamera2: 2,120,000 samples at 1000 Hz each
+    TTLtrigsounds:                 2,120,000 samples at 1000 Hz
+    TrialType:                       21,200 samples at   10 Hz
+    SoundCopy:                    2,120,000 samples at 1000 Hz
+    WhichSound:                      21,200 samples at   10 Hz
+  All start at 0 seconds. Recorded rates are finite/positive. The arrays have no
+  nonfinite values. These checks do not prove physical timing/calibration accuracy.
+
+13. Diagnosis and the least invasive reader fix for the second file
+
+The cached ndx-sound 0.1.0 AcousticWaveformSeries definition extends TimeSeries
+and declares starting_time and rate with dtype 'float'. The observed loader
+exception concerns inheritance from float64 to float. This is consistent with
+a legacy extension/schema inheritance incompatibility in the modern stack.
+We have not isolated every historical dependency combination or proved which
+release first introduced the incompatibility. Do not label the NWB 2.9.0 format
+itself unsupported, or claim the scientific arrays are corrupt from this error.
+
+Tested read pattern, with ndx-sound==0.3.0 installed:
+
+  import ndx_sound  # registers the extension before NWBHDF5IO construction
+  from pynwb import NWBHDF5IO
+
+  with NWBHDF5IO(path, "r", load_namespaces=True) as io:
+      nwb = io.read()
+      trials = nwb.trials.to_dataframe()
+      parameters = nwb.acquisition["Parameters"].to_dataframe()
+      # Materialize required arrays while the IO context remains open.
+
+Explicit load_namespaces=False was also tested successfully after importing the
+extension. Treat it as a controlled installed-schema route for recognized files,
+not a blanket setting for every NWB: other files can require extensions present
+only in their cached specifications. A successful read using newer installed
+schemas still needs content checks before calling it compatible.
+
+Reader decision path:
+  1. Inspect declared namespaces without mutating the source file.
+  2. Import/register known, supported installed extensions before constructing IO.
+     Do not automatically install arbitrary packages named by an untrusted file.
+  3. Attempt normal reading with cached namespaces enabled.
+  4. For a recognized schema-loading issue, try a documented installed-schema
+     route only when all required extension types are registered and tested.
+  5. Confirm required tables, signals AND templates are present with expected
+     types, counts and values. Log actual library/extension versions and route.
+  6. Only consider raw legacy adapters/reconstruction for remaining recognized
+     structural defects. An extension problem is not a reason to drop templates
+     or rebuild already valid trials/parameters.
+
+The analysis workspace's root/_main requirements were previously updated only
+with pynwb. This investigation installed ndx-sound 0.3.0 locally for testing; it
+did not add ndx-sound to those requirements or change the pyBEHAVIOR repository.
+The implementing agent should declare ndx-sound in environments that read/write
+AcousticWaveformSeries, and add an explicit import in the NWB loader. Lock and
+test the complete dependency combination rather than assume any version works.
+
+14. Additional producer-content findings: templates and empty channels
+
+There are 21 stimulus templates named '1' through '21', reconstructed as
+AcousticWaveformSeries. Each contains exactly ONE finite sample at 192000 Hz
+with unit 'n.a.'. All 21 complete template arrays were read successfully.
+
+A single sample at 192000 Hz spans about 5.2 microseconds as a sample interval.
+That is not evidence that a complete intended acoustic stimulus was archived.
+The templates may be placeholders, but that intent has not been established.
+Do not claim sound-waveform archival is complete merely because typed objects
+load and schema validation returns no errors. The producer agent must inspect
+how templates are populated and compare their sample counts and values against
+the actual WAV/source stimulus and intended duration.
+
+For new exports:
+  Store actual waveform samples and the actual audio rate when claiming waveform
+  templates. Record sound ID mapping, source identity/hash, channel count, duration,
+  amplitude scaling/calibration and commanded presentation level when known.
+  Store intended versus measured presentation timing separately. A title containing
+  '70dB' is not a calibrated sound-level measurement or a substitute for metadata.
+  If waveforms are intentionally unavailable, represent that absence explicitly
+  in metadata rather than using a misleading one-sample waveform placeholder.
+  A physical waveform retained as core TimeSeries instead of AcousticWaveformSeries
+  would require a deliberate, documented format/reader transition, not just changing
+  neurodata_type to evade extension loading.
+
+TTLstartcam1 and TTLstartcam2 are empty despite carrying valid rate metadata.
+Their emptiness is not a PyNWB read error, and does not prove acquisition failed:
+the corresponding channels might not have been recorded or used. The producer
+should distinguish unavailable/not-recorded from a recorded all-zero channel and
+from an event stream with no events. Do not manufacture samples to fill them.
+
+15. Revised acceptance criteria and agent handoff
+
+Retain the original file-specific findings and timing cautions in sections 3-10.
+Add the following to the implementation plan:
+
+* Support two separate fixtures/failure classes: malformed untyped DMTS tables,
+  and typed NWB 2.9.0 with legacy ndx-sound schema. Only the former needs table
+  reconstruction based on current evidence.
+* Make extension registration part of reader/writer initialization and declare
+  supported packages in the environment creator. Capture versions in diagnostics.
+* For the legacy sound file, preserve the original and provide the registered
+  reader route; migration is optional and has not been demonstrated for that file.
+  If migrating, verify all 21 templates and all table/signal content after export.
+* Require new files to pass cached-schema validation and default reopen in a fresh
+  process with declared extension imports. Use current compatible extension schemas
+  written through the public exporter APIs; do not copy old cached specifications
+  into a new file or hand-edit dtype strings inside an original file.
+* In legacy diagnostics, distinguish validator EXCEPTION, reported validation
+  ERRORS, and a completed validation with zero errors. An installed-schema pass
+  does not erase the cached-schema failure and is not full semantic certification.
+* Add template-content and missing-channel checks to export QA. Reopen tests must
+  traverse acquisition, presentation signals AND stimulus_template objects.
+* Test imports, reads and validation in separate fresh Python processes so global
+  namespace registration from an earlier test cannot hide a missing dependency.
+* Run NWBInspector and task/log comparisons for both fixture classes before claiming
+  complete quality assurance. Neither file has undergone that broader audit here.
+
+Practical handoff conclusion:
+  Sebastian DMTS: reconstruct malformed tables on a derivative, after confirming
+  trial-boundary semantics; repair the producer's table serialization.
+  Ascending70dB: register ndx_sound before reading; preserve typed trials/settings;
+  address the producer's extension compatibility and investigate one-sample sound
+  templates. Do not apply a generic 'repair all old NWBs' mutation to both files.
+
+Sections 12-15 are based on the local experiments and the updated second-file JSON
+report, not additional web claims. The original source references remain above.

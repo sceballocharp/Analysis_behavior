@@ -785,7 +785,17 @@ def plot_ir_occupancy_by_sound(data_session_dict, trial_ir_analysis, show=True, 
     viz_visits = trial_ir_analysis["viz_visits"]
     if viz_visits.size == 0:
         return None
-    x_label = trial_ir_analysis.get("occupancy_x_label", "Time (samples; 1000 = RW start)")
+    full_trial = trial_ir_analysis.get("occupancy_mode") == "full_trial"
+    x_label = (trial_ir_analysis.get("occupancy_x_label", "Time from trial start (s)")
+               if full_trial else "Time from alignment event (s)")
+    x_label = x_label.replace("(samples)", "(s)")
+    if not full_trial:
+        x_label = ("Time from trial trigger (s)" if "trial trigger" in trial_ir_analysis.get("occupancy_x_label", "")
+                   else "Time from reward-window start (s)")
+    from matplotlib.ticker import FuncFormatter
+    sample_rate = float(trial_ir_analysis.get("sample_rate_hz", 1000))
+    offset = 0 if full_trial else 1000
+    time_formatter = FuncFormatter(lambda value, _: f"{(value - offset) / sample_rate:g}")
     plot_title = trial_ir_analysis.get("occupancy_title", "IR occupancy aligned to reward window")
     layout = plot_layout if isinstance(plot_layout, dict) else {}
     def positive_setting(key, default):
@@ -887,8 +897,8 @@ def plot_ir_occupancy_by_sound(data_session_dict, trial_ir_analysis, show=True, 
 
         _add_trial_lines(ax_hm_1, viz_sound1)
         _add_trial_lines(ax_hm_2, viz_sound2)
-        ax_hm_1.set_title(f"SoundId = 1 (n={viz_sound1.shape[0]})")
-        ax_hm_2.set_title(f"SoundId = 2 (n={viz_sound2.shape[0]})")
+        ax_hm_1.set_title(f"GO trials (n={viz_sound1.shape[0]})")
+        ax_hm_2.set_title(f"NoGo trials (n={viz_sound2.shape[0]})")
         ax_hm_1.set_ylabel("Trial index")
         ax_hm_1.set_xlabel(x_label)
         ax_hm_2.set_xlabel(x_label)
@@ -936,8 +946,11 @@ def plot_ir_occupancy_by_sound(data_session_dict, trial_ir_analysis, show=True, 
         ax_plot_2.set_xlabel(x_label)
         ax_plot_1.set_ylabel("Mean over trials")
         ax_plot_2.set_ylabel("")
-        ax_plot_1.set_ylim(0.1,1.1)
-        ax_plot_2.set_ylim(0.1,1.1)
+        ax_plot_1.set_ylim(0,1.05)
+        ax_plot_2.set_ylim(0,1.05)
+        for ax in axes.flat:
+            ax.xaxis.set_major_formatter(time_formatter)
+            ax.set_xlim(-.5, viz_visits.shape[1] - .5)
         fig.suptitle(plot_title)
         fig.tight_layout()
         if show:
@@ -950,6 +963,7 @@ def plot_ir_occupancy_by_sound(data_session_dict, trial_ir_analysis, show=True, 
     _add_trial_lines(ax_hm, viz_visits)
     ax_hm.set_title(plot_title)
     ax_hm.set_xlabel(x_label)
+    ax_hm.xaxis.set_major_formatter(time_formatter)
     ax_hm.set_ylabel("Trial index")
     fig.tight_layout()
     if show:

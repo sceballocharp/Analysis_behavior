@@ -424,7 +424,12 @@ class DmtsPanel:
         self.dmts_file_inner_notebook.add(dmts_file_main, text="Main")
         self.dmts_file_inner_notebook.add(dmts_plot_settings, text="Plot settings")
         ttk.Label(dmts_file_main, text="Session input:").pack(anchor="w")
-        ttk.Button(dmts_file_main, text="Browse NWB", command=self._browse_dmts_nwb).pack(fill="x", pady=(6, 0))
+        nwb_buttons = ttk.Frame(dmts_file_main)
+        nwb_buttons.pack(fill="x", pady=(6, 0))
+        ttk.Button(nwb_buttons, text="Browse NWB", command=self._browse_dmts_nwb).pack(side="left", fill="x", expand=True)
+        from nwb_repair import show_repair_dialog
+        ttk.Button(nwb_buttons, text="Repair NWB", command=lambda:
+                   show_repair_dialog(self.root, self.dmts_file_var.get())).pack(side="left", fill="x", expand=True, padx=(4, 0))
         ttk.Label(dmts_file_main, textvariable=self.dmts_file_status_var, wraplength=300).pack(anchor="w", pady=(6, 0))
         ttk.Label(dmts_file_main, text="Examples:").pack(anchor="w", pady=(6, 0))
         examples = ttk.Combobox(dmts_file_main, textvariable=self.dmts_example_var,

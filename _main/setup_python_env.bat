@@ -38,7 +38,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-"%VENV_DIR%\Scripts\python.exe" -c "import tkinter, numpy, pandas, matplotlib, scipy, tqdm, h5py; print('Dependency check passed.')"
+"%VENV_DIR%\Scripts\python.exe" -c "import tkinter, numpy, pandas, matplotlib, scipy, tqdm, h5py, pynwb, ndx_sound; print('Dependency check passed.')"
 if errorlevel 1 (
     echo ERROR: Dependency check failed. Make sure your Python install includes tkinter.
     exit /b 1

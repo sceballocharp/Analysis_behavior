@@ -300,7 +300,12 @@ class LeverPanel:
         self.generation = 0
         self.status_var = tk.StringVar(value="Choose an NWB file")
         self.viewer = None
-        ttk.Button(left, text="Browse NWB", command=self.browse).pack(fill="x")
+        nwb_buttons = ttk.Frame(left)
+        nwb_buttons.pack(fill="x")
+        ttk.Button(nwb_buttons, text="Browse NWB", command=self.browse).pack(side="left", fill="x", expand=True)
+        from nwb_repair import show_repair_dialog
+        ttk.Button(nwb_buttons, text="Repair NWB", command=lambda:
+                   show_repair_dialog(self.root, self.filename.get())).pack(side="left", fill="x", expand=True, padx=(4, 0))
         ttk.Label(left, textvariable=self.status_var, wraplength=300).pack(anchor="w", pady=6)
         self.viewer_button = ttk.Button(left, text="Trial Viewer", state="disabled", command=self.open_viewer)
         self.viewer_button.pack(fill="x", pady=6)

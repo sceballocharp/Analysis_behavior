@@ -571,6 +571,7 @@ def analyze_ir_by_trial(
     pre_rw_entry_tolerance_ms=150,
     occupancy_mode="reward_window",
     align_to_trigger=False,
+    response_tail_s=None,
 ):
     """
     Build a trial x time IR occupancy map.
@@ -602,6 +603,7 @@ def analyze_ir_by_trial(
 
     if occupancy_mode == "full_trial":
         results_table = data_session_dict.get("ResultsTable")
+        time_origin = "trial start"
         trial_bounds = []
         if (
             results_table is not None
@@ -616,7 +618,16 @@ def analyze_ir_by_trial(
                 trial_end = int(round(float(stop_s) * fe))
                 if trial_end > trial_start:
                     trial_bounds.append((row_idx, trial_start, trial_end))
-        else:
+        if not trial_bounds:
+            time_origin = "trial trigger" if results_table is not None and "TriggerTime" in results_table else "reward-window marker"
+            if time_origin == "trial trigger":
+                starts = pd.to_numeric(results_table["TriggerTime"], errors="coerce").to_numpy()
+                for row_idx, start_s in enumerate(starts[:total_trials]):
+                    stop_s = starts[row_idx + 1] if row_idx + 1 < len(starts) else len(data_ir) / fe
+                    if np.isfinite(start_s) and np.isfinite(stop_s) and 0 <= start_s < stop_s:
+                        trial_bounds.append((row_idx, round(start_s * fe), round(stop_s * fe)))
+        if not trial_bounds:
+            time_origin = "reward-window marker"
             indxs_with_val99 = np.where(data_trial_id == 99)[0]
             if len(indxs_with_val99) > 1:
                 tps_trial = np.arange(
@@ -625,12 +636,40 @@ def analyze_ir_by_trial(
                     trial_bin_s,
                 )
                 rw_samples = (tps_trial[indxs_with_val99] * fe).astype(int)
-                for row_idx in range(min(total_trials, len(rw_samples) - 1)):
+                for row_idx in range(min(total_trials, len(rw_samples))):
                     trial_start = int(rw_samples[row_idx])
-                    trial_end = int(rw_samples[row_idx + 1])
+                    trial_end = int(rw_samples[row_idx + 1]) if row_idx + 1 < len(rw_samples) else len(data_ir)
                     if trial_end > trial_start:
                         trial_bounds.append((row_idx, trial_start, trial_end))
 
+        trial_bounds = [(row, max(0, start), min(end, len(data_ir)))
+                        for row, start, end in trial_bounds
+                        if row < total_trials and max(0, start) < min(end, len(data_ir))]
+        if response_tail_s is not None:
+            params = data_session_dict.get("parameters", {})
+            if isinstance(params, pd.DataFrame):
+                params = read_params(params)
+            params = {(key.decode("utf-8") if isinstance(key, bytes) else str(key)).strip(): value
+                      for key, value in params.items()}
+            response_value = params.get("ResponseWindow_s", params.get("response_window_s", float("nan")))
+            if isinstance(response_value, (list, tuple, np.ndarray)):
+                values = np.asarray(response_value).reshape(-1)
+                response_value = values[0] if values.size == 1 else float("nan")
+            response_s = float(response_value)
+            tail_s = float(response_tail_s)
+            if not np.isfinite(response_s) or response_s < 0 or not np.isfinite(tail_s) or tail_s < 0:
+                raise ValueError("ResponseWindow_s must be available and nonnegative to cut off IR occupancy after the response window.")
+            triggers = (pd.to_numeric(results_table["TriggerTime"], errors="coerce").to_numpy()
+                        if results_table is not None and "TriggerTime" in results_table else None)
+            clipped_bounds = []
+            for row, start, end in trial_bounds:
+                origin = start
+                if triggers is not None and row < len(triggers) and np.isfinite(triggers[row]):
+                    origin = round(triggers[row] * fe)
+                cutoff = origin + round((response_s + tail_s) * fe)
+                if min(end, cutoff) > start:
+                    clipped_bounds.append((row, start, min(end, cutoff)))
+            trial_bounds = clipped_bounds
         if not trial_bounds:
             viz_visits = np.full((max(total_trials, 1), 1), np.nan, dtype=float)
             return {
@@ -640,7 +679,7 @@ def analyze_ir_by_trial(
                 "pct_above_threshold": 0.0,
                 **threshold_metadata,
                 "occupancy_mode": occupancy_mode,
-                "occupancy_x_label": "Time from trial start (samples)",
+                "occupancy_x_label": f"Time from {time_origin} (s)",
                 "occupancy_title": "IR occupancy across full trial",
             }
 
@@ -680,8 +719,9 @@ def analyze_ir_by_trial(
             "pct_above_threshold": 0.0,
                 **threshold_metadata,
             "occupancy_mode": occupancy_mode,
-            "occupancy_x_label": "Time from trial start (samples)",
-            "occupancy_title": "IR occupancy across full trial",
+            "occupancy_x_label": f"Time from {time_origin} (s)",
+            "occupancy_title": (f"IR occupancy through response end + {response_tail_s:g} s"
+                                if response_tail_s is not None else "IR occupancy across full trial"),
         }
 
     viz_visits = np.zeros((max(total_trials, 1), 2000), dtype=np.uint8)

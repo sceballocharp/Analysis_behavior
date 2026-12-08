@@ -4,3 +4,5 @@ matplotlib
 scipy
 tqdm
 h5py
+pynwb
+ndx-sound>=0.3.0

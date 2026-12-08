@@ -243,6 +243,9 @@ class ScanMediaFoldersApp:
 
         self._build_lever_panel()
 
+        from passive_gui import PassivePanel
+        self.passive = PassivePanel(self)
+
         self._configure_layout_reporting(controls_frame, right_frame)
 
     def _build_menu(self) -> None:
@@ -371,16 +374,20 @@ class ScanMediaFoldersApp:
 
         browse_row = ttk.Frame(input_tab)
         browse_row.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-        browse_row.columnconfigure((0, 1), weight=1, uniform="browse")
+        browse_row.columnconfigure((0, 1, 2), weight=1, uniform="browse")
         browse_button = ttk.Button(
             browse_row, text="Browse FOLDER", command=self._browse_folder
         )
-        browse_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        browse_button.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
         browse_button2 = ttk.Button(
             browse_row, text="Browse NWB", command=self._browse_nwb
         )
         browse_button2.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        from nwb_repair import show_repair_dialog
+        ttk.Button(browse_row, text="Repair NWB", command=lambda:
+                   show_repair_dialog(self.root, self.file_var.get())).grid(
+                       row=0, column=1, sticky="ew", padx=4)
 
         self.trial_viewer_button = ttk.Button(
             input_tab,
@@ -2019,11 +2026,12 @@ class ScanMediaFoldersApp:
         from behavior_plots import plot_ir_occupancy_by_sound
 
         occupancy = self.single_session_trial_ir_analysis
-        if occupancy is not None and "TriggerTime" in self.single_session_datadict["ResultsTable"]:
+        if occupancy is not None:
             occupancy = analyze_ir_by_trial(
                 self.single_session_datadict,
                 self.single_session_ir_events,
-                align_to_trigger=True,
+                occupancy_mode="full_trial",
+                response_tail_s=1.0,
             )
         fig = plot_ir_occupancy_by_sound(
             self.single_session_datadict,

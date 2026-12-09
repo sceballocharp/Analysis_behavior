@@ -52,7 +52,7 @@ if "--nogui" not in sys.argv:
         import tkinter as tk
         from tkinter import filedialog, messagebox, scrolledtext, ttk
         from matplotlib.figure import Figure
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
     except Exception as exc:  # pragma: no cover - optional GUI deps
         GUI_IMPORT_ERROR = exc
 
@@ -124,6 +124,7 @@ class ScanMediaFoldersApp:
         self.trial_viewer_button: ttk.Button | None = None
         self.trial_viewer_window = None
         self.trial_viewer_canvas = None
+        self.trial_viewer_toolbar = None
         self.trial_viewer_figure = None
         self.trial_plot_frame = None
         self.trial_index_var = None
@@ -2174,7 +2175,7 @@ class ScanMediaFoldersApp:
 
         self.trial_viewer_window = tk.Toplevel(self.root)
         self.trial_viewer_window.title("Trial viewer")
-        self.trial_viewer_window.geometry("760x920")
+        self.trial_viewer_window.geometry("1150x920")
         self.trial_viewer_window.protocol("WM_DELETE_WINDOW", self._close_trial_viewer)
 
         controls = ttk.Frame(self.trial_viewer_window, padding=10)
@@ -2208,6 +2209,9 @@ class ScanMediaFoldersApp:
         self._render_trial_viewer_plot()
 
     def _close_trial_viewer(self) -> None:
+        if self.trial_viewer_toolbar is not None:
+            self.trial_viewer_toolbar.destroy()
+            self.trial_viewer_toolbar = None
         if self.trial_viewer_figure is not None:
             plt.close(self.trial_viewer_figure)
         self.trial_viewer_figure = None
@@ -2246,6 +2250,9 @@ class ScanMediaFoldersApp:
         from behavior_plots import plot_trial_ir_and_sound
 
         trial_index = self._get_trial_index_from_viewer()
+        if self.trial_viewer_toolbar is not None:
+            self.trial_viewer_toolbar.destroy()
+            self.trial_viewer_toolbar = None
         if self.trial_viewer_canvas is not None:
             self.trial_viewer_canvas.get_tk_widget().destroy()
             self.trial_viewer_canvas = None
@@ -2267,6 +2274,10 @@ class ScanMediaFoldersApp:
             master=self.trial_plot_frame,
         )
         self.trial_viewer_canvas.draw()
+        self.trial_viewer_toolbar = NavigationToolbar2Tk(
+            self.trial_viewer_canvas, self.trial_plot_frame, pack_toolbar=False)
+        self.trial_viewer_toolbar.update()
+        self.trial_viewer_toolbar.pack(side="bottom", fill="x")
         self.trial_viewer_canvas.get_tk_widget().pack(fill="both", expand=True)
         if self.trial_viewer_status_var is not None:
             self.trial_viewer_status_var.set(

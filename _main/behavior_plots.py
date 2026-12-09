@@ -678,9 +678,17 @@ def plot_trial_ir_and_sound(
     ir_time = (ir_samples / fe) - trial_marker_s
     sound_time = (sound_samples / fe) - trial_marker_s
 
-    fig, axes = plt.subplots(3, 1, figsize=(5, 8.2), sharex=True, dpi=140)
+    fig = plt.figure(figsize=(11 if show_result_table else 7, 8.2), dpi=140,
+                     layout="constrained")
+    grid = fig.add_gridspec(3, 2 if show_result_table else 1,
+                           width_ratios=[1.7, 1.2] if show_result_table else [1])
+    ax_ir = fig.add_subplot(grid[0, 0])
+    ax_sound = fig.add_subplot(grid[1, 0], sharex=ax_ir)
+    ax_trial = fig.add_subplot(grid[2, 0], sharex=ax_ir)
+    axes = [ax_ir, ax_sound, ax_trial]
+    ax_ir.tick_params(labelbottom=False)
+    ax_sound.tick_params(labelbottom=False)
     fig.patch.set_facecolor("white")
-    ax_ir, ax_sound, ax_trial = axes
 
     ax_ir.plot(ir_time, data_ir[start_sample:ir_end], color="k", linewidth=1.2)
     ax_ir.axvline(0, color="#C44E52", linewidth=1.6, linestyle="--", label="Trial marker")
@@ -717,8 +725,14 @@ def plot_trial_ir_and_sound(
             )
     ax_ir.set_ylabel("IR", fontsize=11)
     ax_ir.set_title(f"Trial {trial_index + 1}: IR and sound signal", fontsize=15, fontweight="bold", loc="left")
-    ax_ir.legend(frameon=False, loc="upper right", fontsize=9)
+    legend_handles, legend_labels = ax_ir.get_legend_handles_labels()
     if show_result_table:
+        import textwrap
+        ax_info = fig.add_subplot(grid[:, 1])
+        ax_info.set_axis_off()
+        ax_info.set_title("Trial information", fontsize=13, fontweight="bold", loc="left")
+        ax_info.legend(legend_handles, legend_labels, frameon=False,
+                       loc="upper left", bbox_to_anchor=(0, 1), fontsize=9)
         trial_lines = [
             _format_results_table_row(
             data_session_dict.get("ResultsTable"),
@@ -727,15 +741,18 @@ def plot_trial_ir_and_sound(
             )
         ]
         trial_lines.extend(_format_trial_ir_times(trial_ir_analysis, trial_index))
-        trial_text = "\n".join(trial_lines)
-        ax_ir.text(
+        trial_text = "\n".join(textwrap.fill(line, width=42, subsequent_indent="  ",
+                                              break_long_words=True)
+                               for block in trial_lines for line in block.splitlines())
+        ax_info.text(
             0.02,
-            0.96,
+            0.96 - .04 * len(legend_labels),
             trial_text,
-            transform=ax_ir.transAxes,
+            transform=ax_info.transAxes,
             ha="left",
             va="top",
-            fontsize=8.5,
+            fontsize=10,
+            linespacing=1.5,
             color="#222222",
             bbox={
                 "boxstyle": "round,pad=0.35",
@@ -744,6 +761,9 @@ def plot_trial_ir_and_sound(
                 "alpha": 0.88,
             },
         )
+
+    else:
+        ax_ir.legend(legend_handles, legend_labels, frameon=False, loc="upper right", fontsize=9)
 
     ax_sound.plot(sound_time, sound_signal[start_sample:sound_end], color="#2F6F9F", linewidth=1.2)
     ax_sound.axvline(0, color="#C44E52", linewidth=1.6, linestyle="--")
@@ -774,7 +794,6 @@ def plot_trial_ir_and_sound(
         ax.spines["bottom"].set_color("#777777")
         ax.tick_params(axis="both", labelsize=9, colors="#333333")
 
-    fig.tight_layout()
     if show:
         plt.show(block=block)
     return fig

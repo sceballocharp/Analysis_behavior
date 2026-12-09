@@ -17,6 +17,25 @@ def passive_lick_channels(data):
                   and "lick" in path.casefold())
 
 
+def passive_signal(data, channel):
+    """Decode an NWB TimeSeries using its own timing and conversion."""
+    entry = data[channel + "/data"]
+    values = np.asarray(entry["data"], dtype=float).reshape(-1)
+    timing = data.get(channel + "/timestamps")
+    if timing is not None:
+        times = np.asarray(timing["data"], dtype=float)
+    else:
+        timing = data.get(channel + "/starting_time")
+        rate = float(timing["attrs"].get("rate", 0)) if timing else 0
+        if not np.isfinite(rate) or rate <= 0:
+            raise ValueError(f"{channel}: missing valid sampling timing.")
+        times = float(timing["data"]) + np.arange(len(values))/rate
+    if times.shape != values.shape or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+        raise ValueError(f"{channel}: invalid timestamps.")
+    values = values * float(entry["attrs"].get("conversion", 1)) + float(entry["attrs"].get("offset", 0))
+    return times, values, str(entry["attrs"].get("unit", ""))
+
+
 def passive_lick_trials(data, channel, window_s=5.0, threshold=0.5):
     """Return lick onsets relative to trial start, respecting recorded timing."""
     if not np.isfinite(window_s) or window_s <= 0 or not np.isfinite(threshold):
@@ -198,6 +217,7 @@ class PassivePanel:
         self.data = None
         self.busy = False
         self.generation = 0
+        self.viewer = None
         self.tab = ttk.Frame(app.main_notebook)
         app.main_notebook.add(self.tab, text="Passive")
         self.notebook = ttk.Notebook(self.tab, height=0)
@@ -212,6 +232,8 @@ class PassivePanel:
         ttk.Button(left, text="Browse NWB", command=self.browse).pack(fill="x")
         ttk.Label(left, textvariable=self.status_var, wraplength=300).pack(anchor="w", pady=6)
         ttk.Label(left, textvariable=self.filename, wraplength=300).pack(anchor="w")
+        self.viewer_button = ttk.Button(left, text="Trial Viewer", command=self.open_viewer, state="disabled")
+        self.viewer_button.pack(fill="x", pady=6)
         settings = ttk.LabelFrame(left, text="Licks across trials", padding=6)
         settings.pack(fill="x", pady=8)
         self.channel = tk.StringVar()
@@ -278,6 +300,109 @@ class PassivePanel:
         canvas.get_tk_widget().pack(fill="both", expand=True)
         canvas.draw()
 
+    def open_viewer(self):
+        if self.data is None:
+            return
+        if self.viewer is not None and self.viewer.winfo_exists():
+            self.viewer.lift()
+            return
+        data = self.data
+        try:
+            starts = np.asarray(data["intervals/trials/start_time"]["data"], dtype=float)
+            if starts.ndim != 1 or not len(starts) or not np.isfinite(starts).all() or np.any(np.diff(starts) <= 0):
+                raise ValueError("Invalid trial start times.")
+            paths = passive_lick_channels(data) + [p for p in (
+                "stimulus/presentation/SoundCopy", "acquisition/Reward",
+                "acquisition/TrialType", "stimulus/presentation/WhichSound") if p + "/data" in data]
+            signals = {p: passive_signal(data, p) for p in paths}
+            signals = {p: s for p, s in signals.items() if len(s[0])}
+            if not signals:
+                raise ValueError("No supported passive signals found.")
+            stop_entry = data.get("intervals/trials/stop_time")
+            stops = (np.asarray(stop_entry["data"], dtype=float) if stop_entry is not None else
+                     np.r_[starts[1:], max(s[0][-1] for s in signals.values())])
+            if stops.shape != starts.shape or not np.isfinite(stops).all() or np.any(stops <= starts):
+                raise ValueError("Invalid trial stop times.")
+            threshold = float(self.threshold.get())
+            if not np.isfinite(threshold):
+                raise ValueError("Enter a finite lick threshold.")
+        except Exception as exc:
+            messagebox.showerror("Passive Trial Viewer", str(exc), parent=self.root)
+            return
+        window = tk.Toplevel(self.root)
+        self.viewer = window
+        window.title(f"Passive Trial Viewer — {Path(self.filename.get()).name}")
+        window.geometry("1100x850")
+        controls = ttk.Frame(window, padding=8)
+        controls.pack(fill="x")
+        index = tk.StringVar(value="1")
+        status = tk.StringVar()
+        ttk.Label(controls, text="Trial number:").pack(side="left")
+        entry = ttk.Entry(controls, textvariable=index, width=8)
+        entry.pack(side="left")
+        figure = Figure(figsize=(10, 7), constrained_layout=True)
+        axes = figure.subplots(len(signals), 1, sharex=True, squeeze=False)[:, 0]
+        canvas = FigureCanvasTkAgg(figure, window)
+        toolbar = NavigationToolbar2Tk(canvas, window, pack_toolbar=False)
+        toolbar.pack(side="bottom", fill="x")
+        canvas.get_tk_widget().pack(fill="both", expand=True)
+
+        def render(delta=0):
+            try:
+                trial = int(index.get())-1
+            except ValueError:
+                trial = 0
+            trial = min(max(trial+delta, 0), len(starts)-1)
+            index.set(str(trial+1))
+            start, stop = starts[trial], stops[trial]
+            reward_times = np.array([])
+            if "acquisition/Reward" in signals:
+                times, values, _ = signals["acquisition/Reward"]
+                active = np.isfinite(values) & (values > .5)
+                onsets = times[active & ~np.r_[False, active[:-1]]]
+                reward_times = onsets[(onsets >= start) & (onsets < stop)]-start
+            for ax, (path, (times, values, unit)) in zip(axes, signals.items()):
+                ax.clear()
+                left, right = np.searchsorted(times, [start-.5, stop+.5])
+                ax.step(times[left:right]-start, values[left:right], where="post", lw=.8, color="#4C78A8")
+                ax.axvspan(0, stop-start, color="#4C78A8", alpha=.08)
+                ax.axvline(0, color="green", ls="--", lw=1, label="Trial start")
+                ax.axvline(stop-start, color="black", ls="--", lw=1, label="Trial end")
+                for j, timestamp in enumerate(reward_times):
+                    ax.axvline(timestamp, color="#E69F00", lw=1.5,
+                               label="Recorded reward onset" if j == 0 else None)
+                if path in passive_lick_channels(data):
+                    ax.axhline(threshold, color="#777777", ls=":", label=f"Lick threshold: {threshold:g}")
+                    active = np.isfinite(values) & (values > threshold)
+                    onsets = times[active & ~np.r_[False, active[:-1]]]
+                    onsets = onsets[(onsets >= start) & (onsets < stop)]-start
+                    ax.plot(onsets, np.full(len(onsets), threshold), "|", color="black", markersize=8)
+                ax.set_ylabel(path.split("/")[-1] + (f"\n{unit}" if unit else ""), fontsize=8)
+                ax.grid(alpha=.2)
+            axes[0].legend(loc="upper right", fontsize=7)
+            axes[-1].set(xlabel="Time from trial start (s)", xlim=(-.5, stop-start+.5))
+            details = []
+            for key in ("trial_type", "sound_ids", "HMCF", "response_time"):
+                field = data.get("intervals/trials/"+key)
+                if field is not None and len(field["data"]) > trial:
+                    value = field["data"][trial]
+                    value = value.decode() if isinstance(value, bytes) else str(value)
+                    details.append(f"{key}: {value}")
+            status.set(f"{trial+1} / {len(starts)} | Session: {start:g}–{stop:g} s")
+            figure.suptitle(f"Trial {trial+1} — " + " | ".join(details), fontsize=10)
+            toolbar.update()
+            canvas.draw()
+
+        for label, command in (("Go", render), ("Previous", lambda: render(-1)), ("Next", lambda: render(1))):
+            ttk.Button(controls, text=label, command=command).pack(side="left", padx=4)
+        ttk.Label(controls, textvariable=status).pack(side="left", padx=8)
+        entry.bind("<Return>", lambda event: render())
+        def close():
+            window.destroy()
+            self.viewer = None
+        window.protocol("WM_DELETE_WINDOW", close)
+        render()
+
     def draw(self):
         self.ax.clear()
         self.ax.axis("off")
@@ -298,6 +423,10 @@ class PassivePanel:
         if self.busy or not self.filename.get():
             return
         path, generation = self.filename.get(), self.generation
+        if self.viewer is not None:
+            self.viewer.destroy()
+            self.viewer = None
+        self.viewer_button.configure(state="disabled")
         self.busy, self.data = True, None
         self.status_var.set("Loading NWB file...")
         self.log(f"Loading: {path}")
@@ -327,6 +456,8 @@ class PassivePanel:
                 channels = passive_lick_channels(data)
                 self.channel_box.configure(values=channels)
                 self.channel.set(channels[0] if channels else "")
+                if "intervals/trials/start_time" in data:
+                    self.viewer_button.configure(state="normal")
                 self.status_var.set(f"Loaded: {Path(path).name}")
                 self.log(f"Loaded {len(data)} datasets from {Path(path).name}")
                 if not channels:

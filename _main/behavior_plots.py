@@ -769,20 +769,31 @@ def plot_trial_ir_and_sound(
     ax_sound.axvline(0, color="#C44E52", linewidth=1.6, linestyle="--")
     ax_sound.set_ylabel("Sound", fontsize=11)
 
-    trial_samples = np.arange(
-        max(0, int(start_s / trial_bin_s)),
-        min(len(data_trial_id), int(end_s / trial_bin_s)),
-    )
-    trial_time = (trial_samples * trial_bin_s) - trial_marker_s
-    ax_trial.step(
-        trial_time,
-        data_trial_id[trial_samples],
-        where="post",
-        color="#6A4C93",
-        linewidth=1.2,
-    )
+    which_sound = data_session_dict.get("signals", {}).get("WhichSound")
+    if which_sound is not None:
+        sound_ids = np.asarray(which_sound["data"])
+        if "timestamps" in which_sound:
+            id_times = np.asarray(which_sound["timestamps"], dtype=float)
+        else:
+            rate = float(which_sound["rate"])
+            if not np.isfinite(rate) or rate <= 0:
+                raise ValueError("WhichSound sampling rate must be positive and finite")
+            id_times = float(which_sound.get("start", 0)) + np.arange(len(sound_ids)) / rate
+        if sound_ids.ndim != 1 or id_times.shape != sound_ids.shape:
+            raise ValueError("WhichSound data and timestamps must be matching one-dimensional arrays")
+        # Include the preceding sample so a held ID is drawn at the window start.
+        indices = np.flatnonzero((id_times >= start_s) & (id_times <= end_s))
+        preceding = np.flatnonzero(id_times < start_s)
+        if len(preceding):
+            indices = np.r_[preceding[-1], indices]
+        ax_trial.step(id_times[indices] - trial_marker_s, sound_ids[indices],
+                      where="post", color="#6A4C93", linewidth=1.2)
+        ax_trial.set_xlim(start_s - trial_marker_s, end_s - trial_marker_s)
+    else:
+        ax_trial.text(.5, .5, "WhichSound signal unavailable", transform=ax_trial.transAxes,
+                      ha="center", va="center", color="#777777", fontsize=10)
     ax_trial.axvline(0, color="#C44E52", linewidth=1.6, linestyle="--")
-    ax_trial.set_ylabel("TrialID", fontsize=11)
+    ax_trial.set_ylabel("WhichSound ID", fontsize=11)
     ax_trial.set_xlabel("Time from trial marker (s)", fontsize=11)
 
     for ax in axes:
@@ -1001,6 +1012,9 @@ def plot_hit_by_sound(
     title: str | None = None,
     save_path: Path | str | None = None,
     sound_x=None,
+    sound_trial_types=None,
+    plot_settings=None,
+    subtitle=None,
 ):
     if not hit_by_sound:
         return None
@@ -1027,7 +1041,16 @@ def plot_hit_by_sound(
             raise ValueError("sound_x must have the same length as hit_by_sound.")
         x_label = "Sound"
 
-    fig, ax = plt.subplots(figsize=(8.5, 5.2), dpi=140)
+    settings = plot_settings if isinstance(plot_settings, dict) else {}
+
+    def positive_setting(key, default):
+        value = settings.get(key, default)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and np.isfinite(value) and value > 0 else default
+
+    dpi = positive_setting("dpi", 100)
+    width = positive_setting("width_px", 800)
+    height = positive_setting("height_px", 500)
+    fig, ax = plt.subplots(figsize=(width / dpi, height / dpi), dpi=dpi)
     fig.patch.set_facecolor("white")
     ax.set_facecolor("#FBFBFB")
 
@@ -1036,12 +1059,26 @@ def plot_hit_by_sound(
         fa_pct,
         color="k",
         linewidth=2,
-        marker="o",
+        marker="o" if sound_trial_types is None else None,
         markersize=7,
         markerfacecolor="#FFFFFF",
         markeredgecolor="#2F6F9F",
         markeredgewidth=2,
     )
+
+    if sound_trial_types is not None:
+        categories = {}
+        for index, sid in enumerate(sound_ids):
+            types = np.asarray(sound_trial_types.get(sid, []), dtype=float).reshape(-1)
+            unique = set(types[np.isfinite(types)].tolist())
+            category = "Go" if unique == {1} else "NoGo" if unique == {2} else "Mixed / unspecified"
+            categories.setdefault(category, []).append(index)
+        for category, indices in categories.items():
+            color = {"Go": "#4477AA", "NoGo": "#CC6677", "Mixed / unspecified": "#888888"}[category]
+            ax.scatter(np.asarray(sound_x)[indices], np.asarray(fa_pct)[indices],
+                       s=55, color=color, edgecolors="white", linewidths=.8,
+                       label=category, zorder=3)
+        ax.legend(frameon=False, fontsize=9)
 
     for x_value, pct, n_trial in zip(sound_x, fa_pct, n_trials):
         if not np.isfinite(n_trial):
@@ -1060,22 +1097,26 @@ def plot_hit_by_sound(
     animal_name = batch_metadata.get("animal_name", "")
     hit_source = batch_metadata.get("hit_source", "")
     if title is None:
-        title = "%GO by sound" if batch_metadata else "FA percentage by sound"
+        title = "GO probability by sound."
         if all(stats.get('metric') == 'DMTS correct' for stats in normalized_hit_by_sound.values()):
             title = 'DMTS accuracy by test sound'
             x_label = 'Test sound ID'
         if animal_name:
             title += f" - {animal_name}"
 
-    ax.set_title(title, fontsize=16, fontweight="bold", loc="left", pad=14)
+    subtitle_lines = [subtitle] if subtitle else []
     if batch_metadata:
-        subtitle = "Batch analysis across sessions"
+        batch_subtitle = "Batch analysis across sessions"
         if hit_source:
-            subtitle += f" | Source: {hit_source}"
+            batch_subtitle += f" | Source: {hit_source}"
+        subtitle_lines.insert(0, batch_subtitle)
+    ax.set_title(title, fontsize=16, fontweight="bold", loc="left",
+                 pad=14 + 16 * len(subtitle_lines))
+    if subtitle_lines:
         ax.text(
             0,
             1.02,
-            subtitle,
+            "\n".join(subtitle_lines),
             transform=ax.transAxes,
             fontsize=10,
             color="#555555",

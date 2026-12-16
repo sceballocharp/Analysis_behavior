@@ -36,6 +36,7 @@ from behavior_functions import (
     analyze_lick_events_by_trial,
     find_nwb_files_for_animal,
     run_nwb_batch_analysis,
+    run_folder_batch_analysis,
 )
 DEFAULT_SESSION_FOLDER = (
     r"C:/Users/seceball/Dropbox/__idA/BathellierLab/Behavior/_DATA/M588/20250526/112810_Data/"
@@ -291,9 +292,23 @@ class ScanMediaFoldersApp:
         self.input_tab = ttk.Frame(notebook)
         self.animal_tab = ttk.Frame(notebook)
         self.groups_tab = ttk.Frame(notebook)
+        self.finished_tab = ttk.Frame(notebook)
         notebook.add(self.input_tab, text="Folder or File")
         notebook.add(self.animal_tab, text="Animal")
         notebook.add(self.groups_tab, text="Groups")
+        notebook.add(self.finished_tab, text="Finished")
+
+        self.finished_panel = ttk.Frame(self.main_tab, padding=10)
+        self.finished_figure = Figure(figsize=(12, 7), dpi=100, facecolor="white")
+        self.finished_ax = self.finished_figure.add_axes([0, 0, 1, 1])
+        self.finished_ax.set_axis_off()
+        self._finished_mean_go_busy = False
+        self.finished_mean_go_results = {}
+        self.finished_canvas = FigureCanvasTkAgg(self.finished_figure, master=self.finished_panel)
+        self.finished_canvas.mpl_connect("pick_event", self._handle_finished_canvas_pick)
+        self.finished_canvas.draw()
+        self.finished_canvas.get_tk_widget().pack(fill="both", expand=True)
+        self._draw_finished_canvas()
 
         self.gonogo_vertical_split = ttk.Panedwindow(self.main_tab, orient="vertical")
         self.gonogo_vertical_split.pack(fill="both", expand=True)
@@ -515,6 +530,14 @@ class ScanMediaFoldersApp:
 
     def _select_gonogo_layout(self, _event=None) -> None:
         selected = self.notebook.select()
+        if selected == str(self.finished_tab):
+            self.gonogo_vertical_split.pack_forget()
+            self.finished_panel.pack(fill="both", expand=True)
+            self._draw_finished_canvas()
+            return
+        self.finished_panel.pack_forget()
+        if not self.gonogo_vertical_split.winfo_manager():
+            self.gonogo_vertical_split.pack(fill="both", expand=True)
         for key, panel in self._gonogo_control_panels.items():
             if key == selected:
                 panel.pack(fill="x")
@@ -1715,12 +1738,13 @@ class ScanMediaFoldersApp:
                               and math.isfinite(value) and value > 0 else default)
         return tuple(dimensions)
 
-    def _canvas_button(self, x, y, label, action, facecolor, edgecolor, enabled=True, ax=None, grid=True, rectangle_type="ACTION"):
+    def _canvas_button(self, x, y, label, action, facecolor, edgecolor, enabled=True, ax=None, grid=True, rectangle_type="ACTION", align_bottom=False):
         """Draw an ACTION or SETTING rectangle using preference dimensions.
 
         Existing callers use the original 16-margin, 166/66-pitch grid. Convert
         those logical positions here so every panel shares the same spacing.
         Floating buttons can opt out of grid conversion with grid=False.
+        align_bottom places a small button at the bottom of its ACTION-sized cell.
         """
         layout = self.preferences.get("canvas_layout", {})
         if not isinstance(layout, dict):
@@ -1738,6 +1762,8 @@ class ScanMediaFoldersApp:
         if grid:
             x = margin + (x - 16) / 166 * (action_width + spacing("horizontal_gap_px", 25))
             y = margin + (y - 16) / 66 * (action_height + spacing("vertical_gap_px", 25))
+            if align_bottom:
+                y += max(0, action_height - height)
         else:
             x = margin + x - 16
             y = max(margin, min(y, ax.bbox.height - height - margin)) if ax is not None else max(margin, y)
@@ -1755,6 +1781,177 @@ class ScanMediaFoldersApp:
                 ha="center", va="center", **font,
                 color="#222222")
         return button
+
+    def _draw_finished_canvas(self):
+        ax = self.finished_ax
+        ax.clear()
+        ax.axis("off")
+        busy = self._finished_mean_go_busy
+        self._canvas_button(16, 16, "Rebuild PKLs", "finished_rebuild_fm",
+                            "#EEEEEE" if busy else "#F3FAF1", "#AAAAAA" if busy else "#59A14F",
+                            enabled=not busy, ax=ax, rectangle_type="SETTING", align_bottom=True)
+        self._canvas_button(182, 16, "Rebuild PKLs", "finished_rebuild_hf",
+                            "#EEEEEE" if busy else "#F3FAF1", "#AAAAAA" if busy else "#59A14F",
+                            enabled=not busy, ax=ax, rectangle_type="SETTING", align_bottom=True)
+        for index, (key, label) in enumerate((("sounds", "FM_PTsCatch"), ("sounds_hf", "HF_PTsCatch"))):
+            self._canvas_button(16 + index * 166, 82, label,
+                                "finished_mean_go_" + key, "#EEEEEE" if busy else "#F3FAF1",
+                                "#AAAAAA" if busy else "#59A14F", enabled=not busy, ax=ax)
+        ready = not busy and all(self.finished_mean_go_results.get(key, {}).get("fit_result") is not None
+                                 for key in ("sounds", "sounds_hf"))
+        self._canvas_button(348, 82, "Compare curves\nand fits", "finished_compare_go",
+                            "#F3FAF1" if ready else "#EEEEEE", "#59A14F" if ready else "#AAAAAA",
+                            enabled=ready, ax=ax)
+        self.finished_canvas.draw_idle()
+
+    def _handle_finished_canvas_pick(self, event):
+        action = event.artist.get_gid()
+        if action == "finished_rebuild_fm":
+            self._rebuild_finished_pkls("fm")
+        elif action == "finished_rebuild_hf":
+            self._rebuild_finished_pkls("hf")
+        elif action == "finished_mean_go_sounds":
+            self._run_finished_mean_go_by_sound("sounds")
+        elif action == "finished_mean_go_sounds_hf":
+            self._run_finished_mean_go_by_sound("sounds_hf")
+        elif action == "finished_compare_go":
+            self._compare_finished_go_by_sound()
+
+    def _rebuild_finished_pkls(self, kind):
+        if self._finished_mean_go_busy:
+            return
+        from finished_go_sound import DEFAULT_FM_REBUILD, DEFAULT_HF_REBUILD
+        if kind not in ("fm", "hf"):
+            raise ValueError("Unknown Finished rebuild dataset")
+        default = DEFAULT_FM_REBUILD if kind == "fm" else DEFAULT_HF_REBUILD
+        label = kind.upper()
+        settings = self.preferences.get("finished_mean_go_by_sound", {})
+        config = settings.get(kind + "_rebuild", default) if isinstance(settings, dict) else default
+        self._finished_mean_go_busy = True
+        self.finished_mean_go_results.pop("sounds" if kind == "fm" else "sounds_hf", None)
+        self.finished_comparison_data = None
+        self._draw_finished_canvas()
+        self.status_var.set(f"Rebuilding {label} animal PKLs...")
+        messages = queue.Queue()
+
+        def worker():
+            try:
+                from finished_go_sound import rebuild_fm_pkls, rebuild_hf_pkls
+                progress = lambda text: messages.put(("progress", text))
+                if kind == "fm":
+                    saved, errors = rebuild_fm_pkls(config, progress=progress)
+                else:
+                    saved, errors = rebuild_hf_pkls(config, progress=progress)
+                messages.put(("done", (saved, errors)))
+            except Exception as exc:
+                messages.put(("done", ([], [str(exc)])))
+
+        def poll():
+            for _ in range(20):
+                try:
+                    kind, payload = messages.get_nowait()
+                except queue.Empty:
+                    self.root.after(50, poll)
+                    return
+                if kind == "progress":
+                    self.status_var.set(payload)
+                    self._write_output(payload + "\n")
+                else:
+                    saved, errors = payload
+                    setattr(self, f"finished_{kind}_rebuild_results", dict(saved_paths=saved, errors=errors))
+                    self._finished_mean_go_busy = False
+                    self._draw_finished_canvas()
+                    summary = f"{label} rebuild: {len(saved)} PKLs saved; {len(errors)} errors."
+                    self.status_var.set(summary)
+                    self._write_output(summary + "\n")
+                    if errors:
+                        messagebox.showwarning(f"{label} rebuild incomplete", "\n".join(errors), parent=self.root)
+                    return
+            self.root.after(50, poll)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(50, poll)
+
+    def _compare_finished_go_by_sound(self):
+        if self._finished_mean_go_busy:
+            return
+        try:
+            from finished_go_sound import plot_finished_go_comparison
+            self.finished_comparison_figure, self.finished_comparison_data = plot_finished_go_comparison(
+                self.finished_mean_go_results)
+        except (ValueError, KeyError, TypeError) as exc:
+            messagebox.showinfo("Finished comparison", str(exc), parent=self.root)
+            return
+        plt.show(block=False)
+
+    def _run_finished_mean_go_by_sound(self, dataset_key):
+        if self._finished_mean_go_busy:
+            return
+        from finished_go_sound import DEFAULT_DATASETS
+        config = self.preferences.get("finished_mean_go_by_sound", {})
+        datasets = config.get("datasets", DEFAULT_DATASETS) if isinstance(config, dict) else DEFAULT_DATASETS
+        if not isinstance(datasets, list) or not datasets:
+            messagebox.showerror("Finished plots", "Configure a non-empty dataset list in finished_mean_go_by_sound.", parent=self.root)
+            return
+        datasets = [dataset for dataset in datasets if isinstance(dataset, dict) and dataset.get("key") == dataset_key]
+        if len(datasets) != 1:
+            messagebox.showerror("Finished plots", f"Configure exactly one dataset with key {dataset_key!r}.", parent=self.root)
+            return
+        self._finished_mean_go_busy = True
+        self.finished_mean_go_results.pop(dataset_key, None)
+        self._draw_finished_canvas()
+        self.status_var.set("Finished: loading mean GO-by-sound datasets...")
+        messages = queue.Queue()
+
+        def worker():
+            from finished_go_sound import load_finished_go_dataset
+            for dataset in datasets:
+                try:
+                    folder, group_go = load_finished_go_dataset(dataset)
+                    messages.put(("data", dataset, (folder, group_go)))
+                except Exception as exc:
+                    messages.put(("error", dataset, str(exc)))
+            messages.put(("done", None, None))
+
+        errors = []
+        def poll():
+            try:
+                kind, dataset, payload = messages.get_nowait()
+            except queue.Empty:
+                self.root.after(50, poll)
+                return
+            if kind == "done":
+                self._finished_mean_go_busy = False
+                self._draw_finished_canvas()
+                self.status_var.set(f"Finished: {dataset_key}; {len(errors)} warnings")
+                if errors:
+                    messagebox.showwarning("Finished plots", "\n".join(errors), parent=self.root)
+                return
+            if kind == "error":
+                error = f"{dataset}: {payload}"
+                errors.append(error)
+                self._write_output(error + "\n")
+            else:
+                folder, group_go = payload
+                try:
+                    from finished_go_sound import plot_finished_go_dataset
+                    key = dataset["key"]
+                    self._write_output(f"Finished {key}: loading batch PKLs from {folder}\n")
+                    record = plot_finished_go_dataset(group_go, folder, dataset["output_prefix"])
+                    self.finished_mean_go_results[key] = record
+                    for path in record["saved_paths"]:
+                        self._write_output(f"Saved: {path}\n")
+                    for warning in record["warnings"]:
+                        errors.append(f"{key}: {warning}")
+                        self._write_output(f"{key}: {warning}\n")
+                    plt.show(block=False)
+                except Exception as exc:
+                    errors.append(f"{dataset}: {exc}")
+                    self._write_output(f"Finished plot failed: {exc}\n")
+            self.root.after(50, poll)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(50, poll)
 
     def _draw_groups_canvas(self) -> None:
         ax = self.main_canvas_ax
@@ -2091,8 +2288,30 @@ class ScanMediaFoldersApp:
 
         from behavior_plots import plot_hit_by_sound
 
+        table = self.single_session_datadict.get("ResultsTable")
+        sound_trial_types = None
+        if table is not None and {"SoundId", "TrialType"}.issubset(table.columns):
+            sound_trial_types = {int(sid): values for sid, values in
+                                 table.groupby("SoundId")["TrialType"].unique().items()}
+        analysis = self.single_session_trial_ir_analysis
+        subtitle = None
+        if analysis is not None:
+            duration_s = analysis["reward_window_ms"] / 1000
+            threshold_ms = analysis["stay_threshold_ms"]
+            percentage = analysis["perc_ir_fork"]
+            subtitle = (f"Response window: {duration_s:g} s | "
+                        f"IR occupancy threshold: ≥{threshold_ms:g} ms ({percentage:g}%)")
+        else:
+            from dmts_analysis import is_dmts_lick
+            if not is_dmts_lick(self.single_session_datadict):
+                from behavior_functions import _session_response_window_s
+                duration_s = _session_response_window_s(self.single_session_datadict)
+                subtitle = f"Response window: {duration_s:g} s | Lick threshold: ≥5 events"
         fig = plot_hit_by_sound(
             self.single_session_hit_by_sound,
+            sound_trial_types=sound_trial_types,
+            plot_settings=self.preferences.get("hit_by_sound_plot", {}),
+            subtitle=subtitle,
             show=True,
             block=False,
         )
@@ -2406,62 +2625,6 @@ def _merge_hit_by_sound(
             stats["FAs_pct"] = round((stats["n_FAs"] / n_trials) * 100.0, 2)
 
 
-def _is_session_folder(folder: Path) -> bool:
-    required_files = [
-        "parameters.dat",
-        "TrialType.bin",
-        "TTLtrigsounds.bin",
-        "Trial_log.csv",
-    ]
-    return all((folder / filename).exists() for filename in required_files)
-
-
-def _find_session_folders_for_animal(folder_root: Path, animal_name: str) -> list[Path]:
-    animal_l = (animal_name or "").strip().lower()
-    session_folders = []
-    candidate_folders = [folder_root] if _is_session_folder(folder_root) else []
-    candidate_folders.extend(path.parent for path in folder_root.rglob("Trial_log.csv"))
-
-    seen = set()
-    for folder in candidate_folders:
-        if folder in seen:
-            continue
-        seen.add(folder)
-        if not _is_session_folder(folder):
-            continue
-        if animal_l and animal_l not in str(folder).lower():
-            continue
-        session_folders.append(folder)
-    return sorted(session_folders)
-
-
-def _process_batch_session(
-    source_path: Path,
-    data_session_dict: dict,
-    hit_by_sound_func,
-    trials_by_sound_id: dict[int, list[dict]],
-    batch_hit_by_sound: dict[int, dict],
-) -> tuple[dict, dict]:
-    single_session_performance = extract_performance(data_session_dict)
-    if 'dmts_analysis' in data_session_dict:
-        single_hit_by_sound = data_session_dict['dmts_analysis']['hit_by_sound']
-    else:
-        ir_events = detect_ir_events(data_session_dict["dataIR"]["full"])
-        trial_ir_analysis = (
-            analyze_lick_events_by_trial(data_session_dict, ir_events)
-            if hit_by_sound_func is extract_hit_by_sound_licks
-            else analyze_ir_by_trial(data_session_dict, ir_events)
-        )
-        single_hit_by_sound = hit_by_sound_func(data_session_dict, trial_ir_analysis)
-    _append_trials_by_sound_id(
-        trials_by_sound_id,
-        data_session_dict,
-        source_path,
-    )
-    _merge_hit_by_sound(batch_hit_by_sound, single_hit_by_sound)
-    return single_session_performance, single_hit_by_sound
-
-
 def run_nogui(
     folder: Path,
     nwb_file: Path,
@@ -2538,64 +2701,13 @@ def run_nogui_folder_batch(
     outdir: Path,
     hit_source: str = "IR",
 ) -> dict:
-    if not folder_root.exists() or not folder_root.is_dir():
-        raise FileNotFoundError(f"Invalid folder root: {folder_root}")
-
-    matching_folders = _find_session_folders_for_animal(folder_root, animal_name)
-    if not matching_folders:
-        raise FileNotFoundError(
-            f"No session folders found for animal '{animal_name}' under {folder_root}"
-        )
-
-    performance_by_session: dict[str, dict] = {}
-    trials_by_sound_id: dict[int, list[dict]] = {}
-    batch_hit_by_sound: dict[int, dict] = {}
-    hit_by_sound_func = _get_hit_by_sound_func(hit_source)
-
-    for session_folder in matching_folders:
-        datatmp = {}
-        datatmp["data"] = []
-        datatmp["params"] = []
-        try:
-            data_session_dict = load_session_data_fromFolder(session_folder)
-            single_session_performance, single_hit_by_sound = _process_batch_session(
-                session_folder,
-                data_session_dict,
-                hit_by_sound_func,
-                trials_by_sound_id,
-                batch_hit_by_sound,
-            )
-            session_key = _safe_name(
-                f"{session_folder.parent.name}_{session_folder.name}"
-            )
-            unique_key = session_key
-            suffix_idx = 2
-            while unique_key in performance_by_session:
-                unique_key = f"{session_key}_{suffix_idx}"
-                suffix_idx += 1
-
-            datatmp["params"] = _to_builtin(data_session_dict["parameters"])
-            datatmp["data"] = _to_builtin(single_session_performance)
-            datatmp["hit_by_sound"] = _to_builtin(single_hit_by_sound)
-            datatmp["folder"] = str(session_folder)
-            performance_by_session[unique_key] = datatmp
-            print(f"OK: {session_folder}")
-        except Exception as exc:
-            performance_by_session[str(session_folder)] = {"error": str(exc)}
-            print(f"ERROR: {session_folder} -> {exc}")
-
+    """Run the shared folder engine and export its JSON summary."""
+    payload = _to_builtin(run_folder_batch_analysis(
+        folder_root=folder_root, animal_name=animal_name, hit_source=hit_source))
+    outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     batch_id = _safe_name(f"{animal_name}_folder_batch")
     batch_json = outdir / f"{batch_id}_performance.json"
-    payload = {
-        "animal_name": animal_name,
-        "folder_root": str(folder_root),
-        "n_sessions": len(matching_folders),
-        "hit_source": hit_source,
-        "performance_by_session": performance_by_session,
-        "hit_by_sound": _to_builtin(batch_hit_by_sound),
-        "trials_by_sound_id": _to_builtin(trials_by_sound_id),
-    }
     batch_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Saved folder batch performance: {batch_json}")
     return payload

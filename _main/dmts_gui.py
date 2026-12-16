@@ -1535,6 +1535,20 @@ class DmtsPanel:
         controls.pack(fill="x")
         index_var = tk.StringVar(value="0")
         status_var = tk.StringVar()
+        latency_controls = ttk.Frame(window, padding=(10, 0, 10, 4))
+        latency_controls.pack(fill="x")
+        onset_threshold = tk.StringVar(value="0.05")
+        ttk.Label(latency_controls, text="SoundCopy onset threshold (stored units):").pack(side="left")
+        ttk.Entry(latency_controls, textvariable=onset_threshold, width=8).pack(side="left", padx=4)
+
+        def show_onset_latencies():
+            try:
+                from dmts_analysis import plot_soundcopy_onset_latencies
+                plot_soundcopy_onset_latencies(session, threshold=float(onset_threshold.get()))
+            except Exception as exc:
+                messagebox.showerror("Unable to measure SoundCopy onset", str(exc), parent=window)
+
+        ttk.Button(latency_controls, text="Sound / reward timing", command=show_onset_latencies).pack(side="left", padx=4)
         plot_frame = ttk.Frame(window, padding=10)
         plot_frame.pack(fill="both", expand=True)
         state = {"figure": None, "canvas": None, "index": 0}

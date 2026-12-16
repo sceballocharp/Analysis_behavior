@@ -2,7 +2,8 @@ import unittest
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from dmts_analysis import analyze_dmts, crossings, score_trial, plot_dmts_trial
+from dmts_analysis import (analyze_dmts, crossings, score_trial, plot_dmts_trial,
+                           soundcopy_onset_latencies, plot_soundcopy_onset_latencies)
 from test_hit_source import behavior
 
 
@@ -59,6 +60,64 @@ class DMTSTests(unittest.TestCase):
     def test_timestamped_signal(self):
         signal = {'data': np.array([0., 1., 1., 0., 1.]), 'timestamps': np.array([1., 1.2, 1.4, 1.6, 1.8])}
         np.testing.assert_allclose(crossings(signal, .5), [1.2, 1.8])
+
+    def test_soundcopy_latency_uses_unadjusted_trial_start(self):
+        session = self.session()
+        session['ResultsTable']['StartTime'] = [.75]
+        session['signals']['SoundCopy']['data'][773:800] = -.2
+        # A cached, sound-aligned analysis must not redefine trial start.
+        session['dmts_analysis'] = {'trials': [{'start': .773, 'response_start': 2.773}]}
+        results, source = soundcopy_onset_latencies(session)
+        self.assertAlmostEqual(results[0]['latency_ms'], 23.)
+        self.assertAlmostEqual(results[0]['reward_window_ms'], 2000.)
+        self.assertEqual(source, 'recorded trial start_time')
+        fig = plot_soundcopy_onset_latencies(session, show=False)
+        self.assertEqual(len(fig.axes), 6)
+        fig.canvas.draw()
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    def test_soundcopy_does_not_count_test_onset_or_silent_sample(self):
+        session = self.session()
+        session['ResultsTable']['StartTime'] = [.75]
+        session['signals']['SoundCopy']['data'][2250:2300] = 1
+        results, _ = soundcopy_onset_latencies(session)
+        self.assertEqual(results[0]['status'], 'no onset')
+        session['ResultsTable']['SampleSoundId'] = [0]
+        self.assertEqual(soundcopy_onset_latencies(session)[0][0]['status'], 'no sample sound')
+
+    def test_soundcopy_requires_baseline_and_new_onset(self):
+        session = self.session()
+        self.assertEqual(soundcopy_onset_latencies(session)[0][0]['status'], 'missing baseline')
+        session['ResultsTable']['StartTime'] = [.75]
+        session['signals']['SoundCopy']['data'][700:800] = 1
+        self.assertEqual(soundcopy_onset_latencies(session)[0][0]['status'], 'active at trial start')
+
+    def test_soundcopy_interval_uses_recorded_onsets(self):
+        session = self.session()
+        session['ResultsTable']['StartTime'] = [.75]
+        data = session['signals']['SoundCopy']['data']
+        data[773:1273] = .2
+        data[2279:2779] = -.2
+        # Within-sound zero crossings must not truncate the sound.
+        data[800:805] = 0
+        result = soundcopy_onset_latencies(session)[0][0]
+        self.assertEqual(result['gap_status'], 'detected')
+        self.assertAlmostEqual(result['sound1_end'], 1.273)
+        self.assertAlmostEqual(result['sound2_start'], 2.279)
+        self.assertAlmostEqual(result['onset_interval_ms'], 1506.)
+        self.assertAlmostEqual(result['reward_window_start'], 2.75)
+        self.assertAlmostEqual(result['reward_window_ms'], 1977.)
+        data[2279:2779] = 0
+        self.assertTrue(np.isnan(soundcopy_onset_latencies(session)[0][0]['onset_interval_ms']))
+
+    def test_soundcopy_continuous_signal_is_not_a_gap(self):
+        session = self.session()
+        session['ResultsTable']['StartTime'] = [.75]
+        session['signals']['SoundCopy']['data'][773:2779] = .2
+        result = soundcopy_onset_latencies(session)[0][0]
+        self.assertTrue(np.isnan(result['onset_interval_ms']))
+        self.assertEqual(result['gap_status'], 'no clear silence around delay midpoint')
 
     def test_new_nwb_and_render(self):
         path = (Path(__file__).resolve().parents[2] / 'pyBEHAVIOR/data/Sebastian/behavior_data/'

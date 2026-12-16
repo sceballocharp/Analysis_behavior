@@ -78,6 +78,54 @@ class HitSourceTests(unittest.TestCase):
         self.assertEqual(hits[2]["n_FAs"], 0)
         self.assertEqual(hits[2]["allTrialsAsGO"], [0])
 
+    def test_ir_uses_session_response_window_and_percentage(self):
+        signal = np.zeros(8000)
+        signal[3200:3450] = 3  # 1.1 s after the second response-window marker.
+        markers = np.zeros(80)
+        markers[[0, 20, 60]] = 99
+        self.session.update(dataIR={"full": signal, "mean": signal.mean()},
+                            trialID={"full": markers})
+        for duration, expected_hits in ((1.0, 0), (1.5, 1)):
+            self.session["parameters"] = {"ResponseWindow_s": duration, "percIRFork": 10}
+            _, analysis, hits = behavior.analyze_session_responses(self.session, "IR")
+            self.assertEqual(analysis["response_window_s"], duration)
+            self.assertEqual(analysis["stay_threshold_ms"], duration * 100)
+            self.assertEqual(analysis["dict_data_IRxTrial"][1]["FinRW"], 2100 + round(duration * 1000))
+            self.assertEqual(hits[2]["n_FAs"], expected_hits)
+
+    def test_fork_duration_is_clipped_to_response_window(self):
+        self.session["parameters"] = {"ResponseWindow_s": 1.5, "percIRFork": 10}
+        signal = np.zeros(8000)
+        signal[3500:4500] = 3  # Roughly 100 ms lie inside; detector marks the preceding sample.
+        markers = np.zeros(80)
+        markers[[0, 20, 60]] = 99
+        self.session.update(dataIR={"full": signal, "mean": signal.mean()},
+                            trialID={"full": markers})
+        _, analysis, hits = behavior.analyze_session_responses(self.session, "IR")
+        self.assertEqual(sum(analysis["dict_data_IRxTrial"][1]["timespent_each_time"]), 101)
+        self.assertEqual(hits[2]["n_FAs"], 0)
+
+    def test_licks_use_session_response_window(self):
+        signal = np.zeros(8000)
+        for start in (3200, 3250, 3300, 3350, 3400):
+            signal[start:start + 10] = 3
+        markers = np.zeros(80)
+        markers[[0, 20, 60]] = 99
+        self.session.update(dataIR={"full": signal, "mean": signal.mean()},
+                            trialID={"full": markers})
+        for duration, expected in ((1.0, 0), (1.5, 1)):
+            self.session["parameters"] = {"ResponseWindow_s": duration}
+            self.assertEqual(behavior.analyze_session_responses(self.session, "Licks")[2][2]["n_FAs"], expected)
+
+    def test_response_window_parameter_formats_and_validation(self):
+        for params in ({b"ResponseWindow_s": b"1.5"}, {"response_window_s": [1.5]},
+                       pd.DataFrame({"ResponseWindow_s": [1.5]}),
+                       pd.DataFrame(columns=["ResponseWindow_s=1.5"])):
+            self.assertEqual(behavior._session_response_window_s({"parameters": params}), 1.5)
+        for value in (0, -1, "bad", float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                behavior._session_response_window_s({"parameters": {"ResponseWindow_s": value}})
+
     def test_reported_nwb_through_gui_worker(self):
         path = (Path(__file__).resolve().parents[2] / "pyBEHAVIOR/data/Sebastian/"
                 "behavior_data/M99/20260923/120259_Data/Sebastian_M99_120259_Data.nwb")

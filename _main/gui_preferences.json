@@ -14,9 +14,41 @@
   },
   "default_nwb_folder": "Y:\\Data\\Behavior\\BASIL_NWB\\",
   "default_pkl_folder": "Y:\\Data\\Behavior\\Sebastian",
+  "finished_mean_go_by_sound": {
+    "hf_rebuild": {
+      "folder_root": "Y:/Data/Behavior/Sebastian/GoNoGo_HF_Eya/2_PTs_CatchTrials",
+      "protocol_folder": "Eya_HfGoNoGo_withCatchs",
+      "output_folder": "Y:/Data/Behavior/Sebastian/GoNoGo_HF_Eya/2_PTs_CatchTrials/pkl_files",
+      "animals": ["M902", "M903", "M904", "M905"]
+    },
+    "fm_rebuild": {
+      "nwb_root": "Y:/Data/Behavior/Sebastian/GoNoGo_FM_SC/2_PTs_CatchTrials",
+      "output_folder": "Y:/Data/Behavior/Sebastian/GoNoGo_FM_SC/2_PTs_CatchTrials/pkl_files",
+      "animals": ["2911", "2912", "2913", "2914"]
+    },
+    "datasets": [
+      {
+        "key": "sounds",
+        "server_folder": "Y:/Data/Behavior/Sebastian/GoNoGo_FM_SC/2_PTs_CatchTrials/pkl_files",
+        "local_folder": "C:/Users/seceball/Dropbox/__idA/BathellierLab/Behavior/_DATA/SC_fmGoNoGo_Catchs/",
+        "output_prefix": "mean_GO_SOUNDS_across_mice"
+      },
+      {
+        "key": "sounds_hf",
+        "server_folder": "Y:/Data/Behavior/Sebastian/GoNoGo_HF_Eya/2_PTs_CatchTrials/pkl_files",
+        "local_folder": "C:/Users/seceball/Dropbox/__idA/BathellierLab/Behavior/_DATA/Sounds_HF_withCatchs/",
+        "output_prefix": "mean_GO_SOUNDS_HF_across_mice"
+      }
+    ]
+  },
   "plot_layout": {
     "subplot_width_px": 500,
     "subplot_height_px": 400,
+    "dpi": 100
+  },
+  "hit_by_sound_plot": {
+    "width_px": 800,
+    "height_px": 500,
     "dpi": 100
   },
   "fonts": {

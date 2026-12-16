@@ -149,6 +149,173 @@ def analyze_dmts(session):
     return result
 
 
+def soundcopy_onset_latencies(session, threshold=.05):
+    """First sample-onset crossing relative to unadjusted trial starts.
+
+    Threshold is absolute deviation from the preceding 0.5 s median, in the
+    stored SoundCopy units. Search ends before the protocol test onset.
+    """
+    if not np.isfinite(threshold) or threshold <= 0:
+        raise ValueError('SoundCopy threshold must be positive and finite.')
+    signal = session.get('signals', {}).get('SoundCopy')
+    if signal is None:
+        raise ValueError('SoundCopy channel not recorded.')
+    times = signal_times(signal)
+    values = np.asarray(signal['data'], dtype=float)
+    if values.ndim != 1 or len(times) != len(values) or len(times) < 2 or not np.all(np.diff(times) > 0):
+        raise ValueError('SoundCopy requires a one-dimensional trace with increasing sample times.')
+    table = session['ResultsTable']
+    if 'StartTime' in table:
+        starts = np.asarray(table.StartTime, dtype=float)
+        source = 'recorded trial start_time'
+    else:
+        marker = session.get('signals', {}).get('TrialType')
+        starts = (signal_times(marker)[np.asarray(marker['data']) == 99] if marker is not None
+                  else np.flatnonzero(np.asarray(session['trialID']['full']) == 99) * .1)
+        source = 'trial marker' if marker is not None else 'trial marker (0.1 s resolution)'
+    if len(starts) != len(table) or not np.all(np.isfinite(starts)) or np.any(np.diff(starts) <= 0):
+        raise ValueError('Trial starts must be finite, increasing, and match the trial rows.')
+    p = parameters(session)
+    duration = float(p.get('SoundDuration_s', p.get('sound_duration_s')))
+    delay = float(p.get('Delay_s', p.get('delay_s')))
+    search_duration = duration + delay
+    if not np.isfinite(search_duration) or search_duration <= 0:
+        raise ValueError('Invalid sample-to-test duration.')
+    results = []
+    response_trials = analyze_dmts(session)['trials']
+    sample_step = float(np.median(np.diff(times)))
+    for index, ((_, row), start) in enumerate(zip(table.iterrows(), starts)):
+        result = dict(trial=index + 1, start=start, onset=np.nan, latency_ms=np.nan, status='no onset',
+                      sound1_end=np.nan, sound2_start=np.nan, onset_interval_ms=np.nan, gap_status='unavailable',
+                      reward_window_start=np.nan, reward_window_ms=np.nan)
+        results.append(result)
+        if row.get('StimulusSource', 'Sound') in ('LED', 'Blank') or int(row.SampleSoundId) == 0:
+            result['status'] = 'no sample sound'
+            continue
+        end = min(start + search_duration, starts[index + 1] if index + 1 < len(starts) else np.inf)
+        lo, hi = np.searchsorted(times, [start, end])
+        pre = values[np.searchsorted(times, start - .5):lo]
+        if not len(pre) or not np.all(np.isfinite(pre)) or times[0] > start - .5:
+            result['status'] = 'missing baseline'
+            continue
+        baseline = np.median(pre)
+        if abs(pre[-1] - baseline) >= threshold:
+            result['status'] = 'active at trial start'
+            continue
+        segment = values[lo:hi]
+        if not len(segment) or not np.all(np.isfinite(segment)) or times[-1] + sample_step < end:
+            result['status'] = 'incomplete recording'
+            continue
+        hits = np.flatnonzero(np.abs(segment - baseline) >= threshold)
+        if len(hits):
+            result['onset'] = float(times[lo + hits[0]])
+            result['latency_ms'] = (result['onset'] - start) * 1000
+            result['status'] = 'detected'
+            window_start = response_trials[index].get('response_start', np.nan)
+            if np.isfinite(window_start):
+                result['reward_window_start'] = float(window_start)
+                result['reward_window_ms'] = (window_start - result['onset']) * 1000
+        if int(row.get('TestSoundId', 0)) == 0:
+            result['gap_status'] = 'no test sound'
+            continue
+        # Split in the middle of the expected silent delay. Use measured
+        # activity boundaries, never substitute the requested delay.
+        split = start + duration + delay / 2
+        gap_end = min(start + search_duration + duration,
+                      starts[index + 1] if index + 1 < len(starts) else np.inf)
+        mid, stop = np.searchsorted(times, [split, gap_end])
+        if delay <= 0 or mid <= lo or stop <= mid or times[-1] + sample_step < gap_end:
+            result['gap_status'] = 'no separable gap or incomplete recording'
+            continue
+        data = values[lo:stop]
+        if not np.all(np.isfinite(data)):
+            result['gap_status'] = 'incomplete recording'
+            continue
+        active = np.abs(data - baseline) >= threshold
+        first = np.flatnonzero(active[:mid - lo])
+        second = np.flatnonzero(active[mid - lo:])
+        if not len(first) or not len(second):
+            result['gap_status'] = 'missing sound 1 or sound 2'
+            continue
+        offset_index = lo + first[-1] + 1
+        onset_index = mid + second[0]
+        # Require silence around the split so continuous activity and waveform
+        # zero crossings are not mistaken for an inter-sound interval.
+        if (split - times[offset_index] < .005 or times[onset_index] - split < .005):
+            result['gap_status'] = 'no clear silence around delay midpoint'
+            continue
+        result['sound1_end'] = float(times[offset_index])
+        result['sound2_start'] = float(times[onset_index])
+        result['onset_interval_ms'] = (result['sound2_start'] - result['onset']) * 1000
+        result['gap_status'] = 'detected'
+    return results, source
+
+
+def plot_soundcopy_onset_latencies(session, threshold=.05, show=True):
+    import matplotlib.pyplot as plt
+    results, source = soundcopy_onset_latencies(session, threshold)
+    fig, panels = plt.subplots(3, 2, figsize=(11, 11), gridspec_kw={'width_ratios': [2, 1]})
+    ax, hist = panels[0]
+    valid = [r for r in results if r['status'] == 'detected']
+    latencies = [r['latency_ms'] for r in valid]
+    ax.scatter([r['trial'] for r in valid], latencies, s=22, label='Detected onset')
+    missing = [r for r in results if r['status'] != 'detected' and r['status'] != 'no sample sound']
+    ax.scatter([r['trial'] for r in missing], [0] * len(missing), marker='x', color='red',
+               transform=ax.get_xaxis_transform(), label='Unavailable (at plot edge)')
+    ax.set(xlabel='Trial number (1-based)', ylabel='Trial start → SoundCopy onset (ms)')
+    ax.grid(alpha=.2)
+    ax.legend(fontsize=8)
+    if valid:
+        hist.hist(latencies, bins=min(30, max(1, int(np.sqrt(len(valid))))), color='#2F6F9F')
+        hist.set_title(f"n={len(valid)} · median {np.median(latencies):.2f} ms")
+    else:
+        hist.text(.5, .5, 'No detected sample onsets', transform=hist.transAxes, ha='center')
+    hist.set(xlabel='Latency (ms)', ylabel='Trials')
+    gap_ax, gap_hist = panels[1]
+    gaps = [r for r in results if r['gap_status'] == 'detected']
+    gap_values = [r['onset_interval_ms'] for r in gaps]
+    gap_ax.scatter([r['trial'] for r in gaps], gap_values, s=22, color='#8B5AA5')
+    unavailable = [r for r in results if r['gap_status'] != 'detected' and r['status'] != 'no sample sound']
+    gap_ax.scatter([r['trial'] for r in unavailable], [0] * len(unavailable), marker='x', color='red',
+                   transform=gap_ax.get_xaxis_transform(), label='Unavailable (at plot edge)')
+    gap_ax.set(xlabel='Trial number (1-based)', ylabel='Sound 1 start → sound 2 start (ms)')
+    gap_ax.grid(alpha=.2)
+    gap_ax.legend(fontsize=8)
+    if gaps:
+        gap_hist.hist(gap_values, bins=min(30, max(1, int(np.sqrt(len(gaps))))), color='#8B5AA5')
+        gap_hist.set_title(f'n={len(gaps)} · median {np.median(gap_values):.2f} ms')
+    else:
+        gap_hist.text(.5, .5, 'No detected onset intervals', transform=gap_hist.transAxes, ha='center')
+    gap_hist.set(xlabel='Onset interval (ms)', ylabel='Trials')
+    reward_ax, reward_hist = panels[2]
+    reward_trials = [r for r in results if np.isfinite(r['reward_window_ms'])]
+    reward_values = [r['reward_window_ms'] for r in reward_trials]
+    reward_ax.scatter([r['trial'] for r in reward_trials], reward_values, s=22, color='#38864B')
+    missing_reward = [r for r in results if not np.isfinite(r['reward_window_ms']) and r['status'] != 'no sample sound']
+    reward_ax.scatter([r['trial'] for r in missing_reward], [0] * len(missing_reward), marker='x', color='red',
+                      transform=reward_ax.get_xaxis_transform(), label='Unavailable (at plot edge)')
+    reward_ax.set(xlabel='Trial number (1-based)', ylabel='Sound 1 start → reward window start (ms)')
+    reward_ax.grid(alpha=.2)
+    reward_ax.legend(fontsize=8)
+    if reward_values:
+        reward_hist.hist(reward_values, bins=min(30, max(1, int(np.sqrt(len(reward_values))))), color='#38864B')
+        reward_hist.set_title(f'n={len(reward_values)} · median {np.median(reward_values):.2f} ms')
+    else:
+        reward_hist.text(.5, .5, 'No available window intervals', transform=reward_hist.transAxes, ha='center')
+    reward_hist.set(xlabel='Window interval (ms)', ylabel='Trials')
+    from collections import Counter
+    counts = ', '.join(f'{key}: {value}' for key, value in Counter(r['status'] for r in results).items())
+    fig.suptitle('DMTS recorded SoundCopy timing')
+    fig.text(.5, .02, f'{source}; first |signal − pretrial median| ≥ {threshold:g} (stored units), before expected test onset.\n'
+             f'{counts}\nSound onsets separated at protocol delay midpoint; ≥5 ms silence each side.\n'
+             'Reward window = existing response-window start from task timing (not reward delivery).\n'
+             'Threshold estimates of recorded signal boundaries; do not establish acoustic timing.', ha='center', fontsize=8)
+    fig.tight_layout(rect=(0, .17, 1, .93))
+    if show:
+        plt.show(block=False)
+    return fig
+
+
 def plot_dmts_trial(session, trial_index=0, show=True, block=False):
     import matplotlib.pyplot as plt
     analysis = analyze_dmts(session)
@@ -167,7 +334,7 @@ def plot_dmts_trial(session, trial_index=0, show=True, block=False):
             for event in trial['events'][side]:
                 ax.axvline(event - start, color=color, alpha=.5, lw=.8)
         ax.set_ylabel(side + ' lick (V)')
-    for ax, name in zip(axes[2:], ('WhichSound', 'Reward')):
+    for ax, name in zip(axes[2:], ('WhichSound', 'SoundCopy')):
         signal = session['signals'].get(name)
         if signal is not None:
             times = signal_times(signal)
@@ -177,9 +344,9 @@ def plot_dmts_trial(session, trial_index=0, show=True, block=False):
                         where='post', color='#2F6F9F', lw=1.2)
             else:
                 ax.plot(times[mask] - start, np.asarray(signal['data'])[mask], color='#555555', lw=.8)
-        elif name == 'WhichSound':
-            ax.text(.5, .5, 'WhichSound channel not recorded', transform=ax.transAxes, ha='center')
-        ax.set_ylabel('Sound ID\n(WhichSound)' if name == 'WhichSound' else 'Reward')
+        else:
+            ax.text(.5, .5, name + ' channel not recorded', transform=ax.transAxes, ha='center')
+        ax.set_ylabel('Sound ID\n(WhichSound)' if name == 'WhichSound' else 'SoundCopy')
         if name == 'WhichSound':
             from matplotlib.ticker import MaxNLocator
             ax.yaxis.set_major_locator(MaxNLocator(integer=True))

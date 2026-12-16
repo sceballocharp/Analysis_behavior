@@ -340,6 +340,38 @@ def extract_performance(session_datadict):
         "total": perf_total,
     }
 
+def _session_response_window_s(session, default=1.0):
+    """Use recorded response duration; retain 1 s for legacy sessions without it."""
+    keys = ("ResponseWindow_s", "response_window_s")
+    params = session.get("parameters", {})
+    if isinstance(params, pd.DataFrame):
+        parsed = read_params(params)
+        for key in keys:
+            if key in params.columns and not params.empty:
+                parsed[key] = params[key].iloc[0]
+        for column in params.columns:
+            for token in str(column).split():
+                key, separator, value = token.partition("=")
+                if separator and key in keys:
+                    parsed.setdefault(key, value)
+        params = parsed
+    params = {(k.decode("utf-8") if isinstance(k, bytes) else str(k)).strip(): v
+              for k, v in params.items()}
+    value = next((params[k] for k in keys if k in params), default)
+    if isinstance(value, (list, tuple, np.ndarray)):
+        values = np.asarray(value).reshape(-1)
+        if values.size != 1:
+            raise ValueError("ResponseWindow_s must be one positive duration in seconds")
+        value = values[0]
+    try:
+        duration = float(value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("ResponseWindow_s must be a positive duration in seconds") from exc
+    if not np.isfinite(duration) or duration <= 0:
+        raise ValueError("ResponseWindow_s must be positive and finite")
+    return duration
+
+
 def _ir_stay_threshold_ms(session, reward_window_ms=1000):
     """Read the session's required IR occupancy percentage (NWB or raw folder)."""
     params = session.get("parameters", {})
@@ -479,13 +511,14 @@ def extract_hit_by_sound_licks(session_datadict, trial_ir_analysis):
     return hit_by_sound
 
 
-def analyze_lick_events_by_trial(session, events, rw_fix=1.0, trial_bin_s=0.1,
+def analyze_lick_events_by_trial(session, events, rw_fix=None, trial_bin_s=0.1,
                                 fe=1000, pre_rw_entry_tolerance_ms=150):
     """Group signal events using the existing lick window, without IR occupancy.
 
     Preserve the legacy timing and exclusion of the first/last trials. The
     compatibility key is consumed by extract_hit_by_sound_licks.
     """
+    rw_fix = _session_response_window_s(session) if rw_fix is None else rw_fix
     markers = np.flatnonzero(np.asarray(session["trialID"]["full"]) == 99)
     starts = np.asarray(events["debut_fork"], dtype=int)
     signal_length = len(session["dataIR"]["full"])
@@ -564,10 +597,10 @@ def detect_ir_events(data_ir, rise_threshold=0.5, fall_threshold=-1.0):
 def analyze_ir_by_trial(
     data_session_dict,
     ir_events,
-    rw_fix=1.0,
+    rw_fix=None,
     trial_bin_s=0.1,
     fe=1000,
-    timereward_ms=1000,
+    timereward_ms=None,
     pre_rw_entry_tolerance_ms=150,
     occupancy_mode="reward_window",
     align_to_trigger=False,
@@ -581,10 +614,16 @@ def analyze_ir_by_trial(
     start/stop interval and pads shorter trials to the longest trial duration.
     For the fixed-width plot, align_to_trigger uses saved trial triggers when available.
     """
+    if rw_fix is None:
+        rw_fix = (_session_response_window_s(data_session_dict) if timereward_ms is None
+                  else float(timereward_ms) / 1000)
+    if timereward_ms is None:
+        timereward_ms = float(rw_fix) * 1000
     threshold_ms = _ir_stay_threshold_ms(data_session_dict, timereward_ms)
     threshold_metadata = {
         "stay_threshold_ms": threshold_ms,
         "reward_window_ms": float(timereward_ms),
+        "response_window_s": float(rw_fix),
         "perc_ir_fork": threshold_ms / timereward_ms * 100.0,
         "sample_rate_hz": fe,
     }
@@ -724,7 +763,9 @@ def analyze_ir_by_trial(
                                 if response_tail_s is not None else "IR occupancy across full trial"),
         }
 
-    viz_visits = np.zeros((max(total_trials, 1), 2000), dtype=np.uint8)
+    pre_samples = int(round(fe))
+    window_samples = int(round(rw_fix * fe))
+    viz_visits = np.zeros((max(total_trials, 1), pre_samples + window_samples), dtype=np.uint8)
 
     indxs_with_val99 = np.where(data_trial_id == 99)[0]
     trigger_starts = {}
@@ -778,9 +819,10 @@ def analyze_ir_by_trial(
                 early_enter = True
 
         valid_entry_start = t_start_rw - int(pre_rw_entry_tolerance_ms)
-        forkdata = (debut_fork >= valid_entry_start) & (debut_fork <= t_end_rw)
+        forkdata = ((debut_fork >= valid_entry_start) | ((debut_fork < t_start_rw) & (end_fork > t_start_rw))) & (debut_fork <= t_end_rw)
         trial_debuts = debut_fork[forkdata]
-        trial_times = timespent_each_fork_event[forkdata]
+        trial_times = np.maximum(0, np.minimum(end_fork[forkdata], t_end_rw)
+                                 - np.maximum(trial_debuts, t_start_rw))
 
         dict_data_ir_x_trial[j] = {
             "DebutRW": t_start_rw,
@@ -792,14 +834,11 @@ def analyze_ir_by_trial(
         if len(trial_debuts) > 0:
             for tt, timespent in zip(trial_debuts, trial_times):
                 timevisit = int(tt - t_start_rw)
-                timevisit_tmp = int(timevisit + 1000)
+                timevisit_tmp = max(pre_samples, int(timevisit + pre_samples))
                 if timevisit_tmp >= viz_visits.shape[1]:
                     continue
 
-                if timevisit + timespent > timereward_ms:
-                    duration = max(int(timereward_ms - timevisit), 0)
-                else:
-                    duration = int(timespent)
+                duration = int(timespent)
 
                 if duration <= 0:
                     continue
@@ -808,13 +847,13 @@ def analyze_ir_by_trial(
                 viz_visits[j, max(timevisit_tmp, 0):end_idx] = 1
 
         if early_enter:
-            if time_to_sound > 1000:
-                time_to_sound = 1000
-            start_for_arr = int(1000 - time_to_sound)
-            if (early_outdebut - t_start_rw) > timereward_ms:
+            if time_to_sound > pre_samples:
+                time_to_sound = pre_samples
+            start_for_arr = int(pre_samples - time_to_sound)
+            if (early_outdebut - t_start_rw) > window_samples:
                 end_for_arr = viz_visits.shape[1]
             else:
-                end_for_arr = int((early_outdebut - t_start_rw) + 1000)
+                end_for_arr = int((early_outdebut - t_start_rw) + pre_samples)
 
             start_for_arr = max(0, start_for_arr)
             end_for_arr = min(viz_visits.shape[1], end_for_arr)
@@ -825,7 +864,7 @@ def analyze_ir_by_trial(
     if len(analyzed_rows) == 0:
         pct_above_threshold = 0.0
     else:
-        reward_col = 1000 + int(round(threshold_ms * fe / 1000.0))
+        reward_col = pre_samples + int(round(threshold_ms * fe / 1000.0))
         if reward_col >= viz_visits.shape[1]:
             reward_col = viz_visits.shape[1] - 1
         pct_above_threshold = float(np.mean(viz_visits[analyzed_rows, reward_col]) * 100.0)
@@ -962,6 +1001,57 @@ def process_batch_session(
     )
     merge_hit_by_sound(batch_hit_by_sound, single_hit_by_sound)
     return single_session_performance, single_hit_by_sound
+
+
+def run_folder_batch_analysis(
+    folder_root: Path | str,
+    animal_name: str,
+    hit_source: str = "IR",
+    continue_on_error: bool = True,
+    verbose: bool = True,
+) -> dict:
+    """Analyse raw session folders without GUI imports or export side effects.
+
+    Mirrors run_nwb_batch_analysis; preserves the folder batch payload keys.
+    File export and JSON normalization belong to the calling GUI/CLI wrapper.
+    """
+    folder_root = Path(folder_root)
+    if not folder_root.is_dir():
+        raise FileNotFoundError(f"Invalid folder root: {folder_root}")
+    if hit_source not in ("IR", "Licks"):
+        raise ValueError("hit_source must be IR or Licks")
+    animal_name = str(animal_name or "").strip()
+    matching_folders = find_session_folders_for_animal(folder_root, animal_name)
+    if not matching_folders:
+        raise FileNotFoundError(f"No session folders found for animal '{animal_name}' under {folder_root}")
+    performance_by_session, trials_by_sound_id, batch_hit_by_sound = {}, {}, {}
+    hit_by_sound_func = _get_hit_by_sound_func(hit_source)
+    for session_folder in matching_folders:
+        try:
+            session = load_session_data_fromFolder(session_folder)
+            performance, hits = process_batch_session(
+                session_folder, session, hit_by_sound_func, trials_by_sound_id, batch_hit_by_sound)
+            session_key = "".join(char if char.isalnum() else "_" for char in
+                                  f"{session_folder.parent.name}_{session_folder.name}").strip("_")
+            unique_key, suffix = session_key, 2
+            while unique_key in performance_by_session:
+                unique_key = f"{session_key}_{suffix}"
+                suffix += 1
+            performance_by_session[unique_key] = dict(
+                params=session["parameters"], data=performance, hit_by_sound=hits,
+                folder=str(session_folder))
+            if verbose:
+                print(f"OK: {session_folder}")
+        except Exception as exc:
+            if not continue_on_error:
+                raise
+            performance_by_session[str(session_folder)] = {"error": str(exc)}
+            if verbose:
+                print(f"ERROR: {session_folder} -> {exc}")
+    return dict(animal_name=animal_name, folder_root=str(folder_root),
+                n_sessions=len(matching_folders), hit_source=hit_source,
+                performance_by_session=performance_by_session,
+                hit_by_sound=batch_hit_by_sound, trials_by_sound_id=trials_by_sound_id)
 
 
 def run_nwb_batch_analysis(

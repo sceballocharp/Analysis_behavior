@@ -640,6 +640,9 @@ class DmtsPanel:
                                 "dmts_load", "#EEEEEE" if self._dmts_file_busy else "#F7FBFF" if self._dmts_loaded else "#F3FAF1",
                                 "#AAAAAA" if self._dmts_file_busy else "#4C78A8" if self._dmts_loaded else "#59A14F",
                                 enabled=not self._dmts_file_busy, ax=ax)
+            if not self._dmts_loaded:
+                self.canvas.draw_idle()
+                return
             actions = [(182, 16, "Plot Session\nRawdata", "dmts_summary"),
                        (182, 82, "Plot Time Window", "dmts_pretraining"),
                        (348, 82, "Plot Trial-Aligned\nLicks", "dmts_matchonly"),
@@ -649,19 +652,13 @@ class DmtsPanel:
             if self._dmts_export_ready:
                 actions.append((16, 82, "Export results", "dmts_file_export"))
             for x, y, label, action in actions:
-                if not self._dmts_loaded:
-                    continue
-                if action not in self._dmts_file_actions and action != "dmts_file_export":
+                supported = action in self._dmts_file_actions or action == "dmts_file_export"
+                if not supported:
                     continue
                 enabled = not self._dmts_file_busy
                 self.app._canvas_button(x, y, label, action, "#F3FAF1" if enabled else "#EEEEEE",
                                     "#59A14F" if enabled else "#AAAAAA", enabled=enabled, ax=ax)
             csv_ready = bool(getattr(self, "_dmts_csv_trials", None))
-            csv_available = bool(self._dmts_voltage_logs())
-            if csv_available:
-                self.app._canvas_button(16, 346, "Loaded CSV file" if csv_ready else "Load CSV file",
-                                    "dmts_csv_load", "#F7FBFF" if csv_ready else "#F3FAF1",
-                                    "#4C78A8" if csv_ready else "#59A14F", ax=ax)
             if csv_ready:
                 self.app._canvas_button(182, 346, "Average voltages\nby StimID", "dmts_csv_average",
                                     "#F3FAF1", "#59A14F", ax=ax)
@@ -855,9 +852,6 @@ class DmtsPanel:
             return
         if event.artist.get_gid() == "dmts_csv_heatmap":
             self._open_dmts_csv_heatmap()
-            return
-        if event.artist.get_gid() == "dmts_csv_load":
-            self._load_dmts_csv()
             return
         if event.artist.get_gid() == "dmts_csv_average":
             self._open_dmts_csv_average()
@@ -1304,12 +1298,16 @@ class DmtsPanel:
                 session = load_session_data_fromFile(Path(filename)) if actions & {"dmts_matchonly", "dmts_summary", "dmts_trial_examples"} else None
                 signals = None
                 if "dmts_pretraining" in actions:
-                    messages.put(("progress", "Loading lick and reward signals..."))
-                    import h5py
-                    from dmts_pretraining import _read_signal
-                    with h5py.File(filename, "r") as handle:
-                        signals = {name: _read_signal(handle["acquisition"], name)
-                                   for name in ("Reward", "LeftLick", "RightLick")}
+                    names = ("Reward", "LeftLick", "RightLick")
+                    if session is not None:
+                        from dmts_pretraining import prepare_signal
+                        signals = {name: prepare_signal(session["signals"][name], name) for name in names}
+                    else:
+                        messages.put(("progress", "Loading lick and reward signals..."))
+                        import h5py
+                        from dmts_pretraining import _read_signal
+                        with h5py.File(filename, "r") as handle:
+                            signals = {name: _read_signal(handle["acquisition"], name) for name in names}
                 messages.put(("done", (session, signals, actions, None)))
             except Exception as exc:
                 messages.put(("done", (None, None, set(), str(exc))))
@@ -1393,8 +1391,7 @@ class DmtsPanel:
         existing = getattr(self, "dmts_voltage_window", None)
         if existing is not None and existing.winfo_exists():
             self.dmts_voltage_viewer.close()
-        logs = self._dmts_voltage_logs()
-        self.dmts_voltage_viewer_button.configure(state="normal" if logs else "disabled")
+        self.dmts_voltage_viewer_button.configure(state="normal" if self.dmts_file_var.get() else "disabled")
 
 
     def _dmts_csv_loaded(self, path, trials):
@@ -1453,8 +1450,9 @@ class DmtsPanel:
 
     def _select_dmts_csv_log(self):
         logs = self._dmts_voltage_logs()
-        self.dmts_voltage_viewer_button.configure(state="normal" if logs else "disabled")
         if not logs:
+            messagebox.showinfo("No voltage CSV found", "No eligible CSV log was found next to the selected NWB file.",
+                                parent=self.root)
             return None
         if len(logs) > 1:
             # Prefer the log sharing the NWB session's date/time tokens.
@@ -1471,21 +1469,6 @@ class DmtsPanel:
                                  parent=self.root)
             return None
         return logs[0]
-
-
-    def _load_dmts_csv(self):
-        selected = self._select_dmts_csv_log()
-        if selected is None:
-            return
-        from dmts_voltage_viewer import parse_dmts_log_file
-        try:
-            trials = parse_dmts_log_file(selected)
-            if not trials:
-                raise ValueError("No DMTS trial presentations were found.")
-        except Exception as exc:
-            messagebox.showerror("Could not load CSV log", str(exc), parent=self.root)
-            return
-        self._dmts_csv_loaded(selected, trials)
 
 
     def _open_dmts_voltage_viewer(self) -> None:

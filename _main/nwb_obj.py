@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pandas as pd
 import h5py
+from contextlib import nullcontext
 
 class session_data_nwb():
     
@@ -153,39 +154,46 @@ class session_data_nwb():
             self.ds_paths =  ds_paths
         return 
     
-    def extract_continuous_signal(self):
-        with h5py.File(self.nwb_path, "r") as h5f:
+    def load(self):
+        with h5py.File(self.nwb_path, "r") as handle:
+            self.extract_continuous_signal(handle)
+            self.get_parameters(handle)
+            self.generate_results_table(handle, self.parameters)
+
+    def extract_continuous_signal(self, handle=None):
+        with (h5py.File(self.nwb_path, "r") if handle is None else nullcontext(handle)) as h5f:
             
-            sound_signal = np.array(h5f['stimulus']['presentation']['SoundCopy']['data'])
-            whichSound = np.array(h5f['stimulus']['presentation']['WhichSound']['data'])
-            reward = np.array(h5f['acquisition']['Reward']['data'])
-            trialtype = np.array(h5f['acquisition']['TrialType']['data'])
-            IRdata = np.array(h5f['acquisition']['IRFork']['data'])
-            
-            self.sound_signal = sound_signal
-            self.whichSound = whichSound
-            self.reward_signal = reward
-            self.trialtype = trialtype
-            self.IR_signal = IRdata
+            self.IR_signal = np.asarray(h5f['acquisition/IRFork/data'])
             self.signals = {}
             for name, group in [(name, h5f['acquisition'][name]) for name in
                                 ('LeftLick', 'RightLick', 'Reward', 'TrialType')
                                 if name in h5f['acquisition']] + [
                                     ('SoundCopy', h5f['stimulus/presentation/SoundCopy']),
                                     ('WhichSound', h5f['stimulus/presentation/WhichSound'])]:
-                signal = {'data': np.asarray(group['data'])}
+                dataset = group['data']
+                signal = {'data': np.asarray(dataset), 'conversion': dataset.attrs.get('conversion', 1.0),
+                          'offset': dataset.attrs.get('offset', 0.0)}
                 if 'timestamps' in group:
                     signal['timestamps'] = np.asarray(group['timestamps'])
                 else:
                     signal['start'] = float(group['starting_time'][()])
                     signal['rate'] = float(group['starting_time'].attrs['rate'])
                 self.signals[name] = signal
+            self.sound_signal = self.signals['SoundCopy']['data']
+            self.whichSound = self.signals['WhichSound']['data']
+            self.reward_signal = self.signals['Reward']['data']
+            self.trialtype = self.signals['TrialType']['data']
             
         return
     
-    def generate_results_table(self):
+    @staticmethod
+    def _read_parameters(handle):
+        group = handle['acquisition/Parameters']
+        return dict(zip(np.asarray(group['key']), np.asarray(group['value'])))
+
+    def generate_results_table(self, handle=None, parameters=None):
         
-        with h5py.File(self.nwb_path, "r") as h5f:
+        with (h5py.File(self.nwb_path, "r") if handle is None else nullcontext(handle)) as h5f:
 
             result_by_trial_string = np.array(
                 [
@@ -232,13 +240,9 @@ class session_data_nwb():
                                    ('test_sound_ids', 'TestSoundId')]:
                 if source in trials_group:
                     data[target] = np.asarray(trials_group[source])
-            params = {
-                k.decode('utf-8') if isinstance(k, bytes) else str(k):
-                v.decode('utf-8') if isinstance(v, bytes) else str(v)
-                for k, v in zip(h5f['acquisition/Parameters/key'][:],
-                                h5f['acquisition/Parameters/value'][:])
-            }
-            stimulus_source = params.get('DMTSStimulusSource', '').strip().upper()
+            params = self._read_parameters(h5f) if parameters is None else parameters
+            source = params.get(b'DMTSStimulusSource', params.get('DMTSStimulusSource', ''))
+            stimulus_source = (source.decode('utf-8') if isinstance(source, bytes) else str(source)).strip().upper()
             if stimulus_source in ('LED', 'LIGHT', 'MIXED'):
                 required = ('sample_light_id', 'test_light_id')
                 if any(name not in trials_group for name in required):
@@ -272,8 +276,8 @@ class session_data_nwb():
         
         return 
     
-    def get_parameters(self):
-        with h5py.File(self.nwb_path, "r") as h5f:
+    def get_parameters(self, handle=None):
+        with (h5py.File(self.nwb_path, "r") if handle is None else nullcontext(handle)) as h5f:
             start_value = h5f['session_start_time'][()] if 'session_start_time' in h5f else None
             self.session_start_time = (start_value.decode('utf-8') if isinstance(start_value, bytes)
                                        else str(start_value) if start_value is not None else None)
@@ -283,12 +287,5 @@ class session_data_nwb():
             dtf = datetime.fromisoformat(date_string_full)
             onlydatestring = dtf.date().isoformat()
 
-            values_string = np.array([val for val in h5f['acquisition']['Parameters']['value'][:]])
-            keys_strings = np.array([val for val in h5f['acquisition']['Parameters']['key'][:]])
-            parameters = {}
-            parameters['date'] = onlydatestring
-            for key,val in zip(keys_strings,values_string):
-                parameters[key] = val
-            
-            self.parameters = parameters
+            self.parameters = {'date': onlydatestring, **self._read_parameters(h5f)}
         return

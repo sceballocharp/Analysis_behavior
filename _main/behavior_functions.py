@@ -229,10 +229,7 @@ def load_session_data_fromFile(session_data_nwbFile):
     if session_data_nwbFile.is_file() and session_data_nwbFile.suffix.lower() == ".nwb":
         nwbOjb = nwb_obj.session_data_nwb(nwbfile = session_data_nwbFile)
         
-        nwbOjb.read_paths()
-        nwbOjb.extract_continuous_signal() 
-        nwbOjb.generate_results_table() 
-        nwbOjb.get_parameters() 
+        nwbOjb.load()
         data_ir = nwbOjb.IR_signal
         return {
             "parameters": nwbOjb.parameters,

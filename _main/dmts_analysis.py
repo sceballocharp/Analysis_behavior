@@ -64,6 +64,20 @@ def analyze_dmts(session):
     events = {side: crossings(signals[side + 'Lick'], thresholds[side])
               for side in ('Left', 'Right') if side + 'Lick' in signals}
     clocks = {side: signal_times(signals[side + 'Lick']) for side in events}
+    steps = {}
+    sorted_clocks = {}
+    lick_values = {}
+    for side, clock in clocks.items():
+        intervals = np.diff(clock)
+        steps[side] = float(np.median(intervals)) if len(intervals) else 0.
+        sorted_clocks[side] = bool(np.all(intervals >= 0))
+        lick_values[side] = np.asarray(signals[side + 'Lick']['data'])
+
+    def window_values(times, values, start, end, ordered):
+        if ordered:
+            first, stop = np.searchsorted(times, (start, end))
+            return values[first:stop]
+        return values[(times >= start) & (times < end)]
     table = session['ResultsTable']
     if not {'SampleSoundId', 'TestSoundId'}.issubset(table.columns):
         raise ValueError('DMTS requires per-trial sample_sound_ids and test_sound_ids.')
@@ -93,14 +107,14 @@ def analyze_dmts(session):
             timing = 'recorded sound onset + protocol durations'
         test_start = start + duration + delay
         rw_start, rw_end = test_start + duration, test_start + duration + response
-        counts = {side: times[(times >= rw_start - 1e-9) & (times < rw_end - 1e-9)]
+        counts = {side: window_values(times, times, rw_start - 1e-9, rw_end - 1e-9, sorted_clocks[side])
                   for side, times in events.items()}
         def covers_window(side):
             times = clocks[side]
-            step = float(np.median(np.diff(times))) if len(times) > 1 else 0.
-            selected = (times >= rw_start) & (times < rw_end)
-            return (len(times) > 1 and times[0] <= rw_start and times[-1] + step >= rw_end - 1e-9
-                    and selected.any() and np.all(np.isfinite(np.asarray(signals[side + 'Lick']['data'])[selected])))
+            if len(times) <= 1 or not (times[0] <= rw_start and times[-1] + steps[side] >= rw_end - 1e-9):
+                return False
+            selected = window_values(times, lick_values[side], rw_start, rw_end, sorted_clocks[side])
+            return bool(len(selected) and np.all(np.isfinite(selected)))
         coverage = {side: side in clocks and covers_window(side) for side in ('Left', 'Right')}
         complete = all(coverage.values())
         outcome, choice = score_trial(counts.get('Left', []), counts.get('Right', []), minimum, kind) if complete else (None, '')

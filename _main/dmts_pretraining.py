@@ -17,14 +17,25 @@ def trailing_average(values, n):
 def _read_signal(acquisition, name):
     group = acquisition[name]
     dataset = group["data"]
-    raw = np.asarray(dataset[:], dtype=float).squeeze()
+    signal = dict(data=np.asarray(dataset), conversion=dataset.attrs.get("conversion", 1.0),
+                  offset=dataset.attrs.get("offset", 0.0))
+    if "timestamps" in group:
+        signal["timestamps"] = np.asarray(group["timestamps"])
+    else:
+        signal.update(start=group["starting_time"][()], rate=group["starting_time"].attrs["rate"])
+    return prepare_signal(signal, name)
+
+
+def prepare_signal(signal, name):
+    """Apply NWB calibration and build the time axis for the time-window plot."""
+    raw = np.asarray(signal["data"], dtype=float).squeeze()
     if raw.ndim != 1 or raw.size < 2:
         raise ValueError(f"{name}: expected a one-dimensional signal with at least two samples.")
-    raw = raw * float(dataset.attrs.get("conversion", 1.0)) + float(dataset.attrs.get("offset", 0.0))
+    raw = raw * float(signal.get("conversion", 1.0)) + float(signal.get("offset", 0.0))
     if not np.all(np.isfinite(raw)):
         raise ValueError(f"{name}: signal contains NaN or infinite values.")
-    if "timestamps" in group:
-        time = np.asarray(group["timestamps"][:], dtype=float)
+    if "timestamps" in signal:
+        time = np.asarray(signal["timestamps"], dtype=float)
         if time.ndim != 1 or len(time) != len(raw) or not np.all(np.isfinite(time)):
             raise ValueError(f"{name}: invalid timestamps.")
         dt = np.diff(time)
@@ -32,8 +43,8 @@ def _read_signal(acquisition, name):
             raise ValueError(f"{name}: timestamps must be strictly increasing.")
         rate = 1.0 / np.median(dt)
     else:
-        start = float(group["starting_time"][()])
-        rate = float(group["starting_time"].attrs["rate"])
+        start = float(signal["start"])
+        rate = float(signal["rate"])
         if not np.isfinite(start) or not np.isfinite(rate) or rate <= 0:
             raise ValueError(f"{name}: invalid starting time or sampling rate.")
         time = start + np.arange(len(raw)) / rate
